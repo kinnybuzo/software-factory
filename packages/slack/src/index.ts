@@ -9,6 +9,7 @@ export {
   type SlackIntake,
   slackIdentity,
   submitSlackVote,
+  threadEvent,
 } from "./app.ts";
 export {
   APPROVE_ACTION_ID,

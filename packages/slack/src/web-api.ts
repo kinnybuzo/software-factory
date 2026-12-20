@@ -34,7 +34,16 @@ export interface SlackWebApi {
     text: string;
     blocks?: unknown[];
     deliveryKey?: string;
+    thread_ts?: string;
+    unfurl_links?: boolean;
+    unfurl_media?: boolean;
   }): Promise<SlackApiResult<MessageRef>>;
+  thread?(
+    channel: string,
+    root: string,
+  ): Promise<
+    SlackApiResult<{ ts: string; text: string; user: string; bot: boolean; key?: string }[]>
+  >;
   openDm(user: string): Promise<SlackApiResult<string>>;
   /** Find a factory delivery in the channel, from `oldest` (Unix milliseconds) onward. */
   findMessage(
@@ -153,6 +162,49 @@ export function slackWebApi(options: SlackWebApiOptions): SlackWebApi {
       return typeof channel === "string" && typeof ts === "string"
         ? { ok: true, value: { channel, ts } }
         : { ok: false, error: "no_ts" };
+    },
+    async thread(channel, root) {
+      const messages: { ts: string; text: string; user: string; bot: boolean; key?: string }[] = [];
+      let cursor = "";
+      for (let page = 0; page < 5; page++) {
+        const r = await request("conversations.replies", options.botToken, {
+          query: {
+            channel,
+            ts: root,
+            include_all_metadata: "true",
+            limit: "100",
+            ...(cursor ? { cursor } : {}),
+          },
+        });
+        if (!r.ok) return r;
+        if (!Array.isArray(r.value.messages)) return { ok: false, error: "invalid_response" };
+        for (const raw of r.value.messages) {
+          const m = object(raw);
+          if (
+            !m ||
+            typeof m.ts !== "string" ||
+            typeof m.text !== "string" ||
+            (m.ts !== root && m.thread_ts !== root) ||
+            (m.subtype && m.subtype !== "bot_message")
+          )
+            continue;
+          const metadata = object(m.metadata);
+          const key =
+            metadata?.event_type === DELIVERY_EVENT
+              ? object(metadata?.event_payload)?.delivery_key
+              : undefined;
+          messages.push({
+            ts: m.ts,
+            text: m.text,
+            user: String(m.user ?? ""),
+            bot: !!m.bot_id || !!m.app_id,
+            ...(typeof key === "string" ? { key } : {}),
+          });
+        }
+        cursor = String(object(r.value.response_metadata)?.next_cursor ?? "");
+        if (!cursor) break;
+      }
+      return { ok: true, value: messages };
     },
     async openDm(user) {
       const result = await request("conversations.open", options.botToken, {

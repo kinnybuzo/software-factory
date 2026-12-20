@@ -109,6 +109,8 @@ export type SlackAppOptions = {
   /** The workspaces (team ids) the app serves. Absent: any the connection delivers. */
   teams?: readonly string[];
   intake: SlackIntake;
+  /** Only previously admitted threads can deliver non-mention messages. */
+  threads?: { bot: string; bound(team: string, channel: string, root: string): boolean };
   admissions: PushAdmissionStore;
   coordinator: Pick<Coordinator, "recordIntake" | "submitWorkItem" | "act">;
   /** The directory as it stands now. Called per envelope. */
@@ -191,6 +193,38 @@ function occurredAt(payload: Record<string, unknown>): number | undefined {
     : undefined;
 }
 
+export function threadEvent(
+  event: Record<string, unknown>,
+  team: string,
+  options: NonNullable<SlackAppOptions["threads"]>,
+) {
+  const channel = text(event.channel),
+    ts = text(event.ts),
+    root = text(event.thread_ts) ?? ts,
+    body = text(event.text);
+  if (
+    !channel ||
+    !/^[CG][A-Z0-9]+$/.test(channel) ||
+    !ts ||
+    !root ||
+    !/^\d{9,12}\.\d{6}$/.test(ts) ||
+    !/^\d{9,12}\.\d{6}$/.test(root) ||
+    !body ||
+    event.bot_id ||
+    event.app_id ||
+    event.subtype ||
+    event.edited ||
+    !text(event.user) ||
+    event.user === options.bot
+  )
+    return;
+  const plain = event.type === "message";
+  if (plain) {
+    if (ts === root || /<@[UW][A-Z0-9]+>/.test(body) || !options.bound(team, channel, root)) return;
+  } else if (event.type !== "app_mention" || !body.includes(`<@${options.bot}>`)) return;
+  return { root, ts, plain };
+}
+
 const OUTCOME_RANK = { matched: 3, rejected: 2, duplicate: 1, ignored: 0 } as const;
 
 export function createSlackApp(options: SlackAppOptions): SlackApp {
@@ -254,7 +288,20 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
     envelope: Envelope,
     receivedAt: number,
   ): Promise<{ ok: true; matches: PushMatch[] } | { ok: false; reason: string }> {
-    const body = encoder.encode(JSON.stringify(envelope.payload));
+    const incoming =
+      envelope.type === "events_api" && options.threads
+        ? object(envelope.payload.event)
+        : undefined;
+    const thread =
+      incoming && options.threads
+        ? threadEvent(incoming, String(envelope.payload.team_id), options.threads)
+        : undefined;
+    if (incoming && !thread) return { ok: true, matches: [] };
+    // Reuse the configured mention source and all its normal directory and channel checks.
+    const payload = thread?.plain
+      ? { ...envelope.payload, event: { ...incoming, type: "app_mention" } }
+      : envelope.payload;
+    const body = encoder.encode(JSON.stringify(payload));
     const eventId = text(envelope.payload.event_id);
     const eventKey =
       envelope.type === "events_api" && eventId && /^Ev[A-Za-z0-9]{2,}$/.test(eventId)
@@ -280,6 +327,7 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
         continue;
       }
       for (const observation of parsed.observations) {
+        if (thread) Object.assign(observation.fields, thread);
         const result = await options.intake.recordAndSubmit(
           observation,
           await options.directory(),

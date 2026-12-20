@@ -1,0 +1,35 @@
+# Native thread conversations
+
+This opt-in extension for the team coordinator uses the existing Socket Mode client, GitHub App comment poller, directory, admission store, workflow engine and sandbox runners. No new service is needed. The example is intended for a single trusted repository and private team channel.
+
+## Configure a test factory
+
+1. Start from a working team factory with an authenticated GitHub App, a Slack app and a working default runner. Copy the two files in this example's hidden .factory directory to the matching directories in your test factory. Review the agent and budget. The sample uses a read-only stage with a text/markdown artifact named answer and a $5 per-run limit. The run budget must accommodate the model proxy's reservation for the maximum possible response.
+2. Use a slack.app_mention source scoped to a channel and repository with a coding workflow. Subscribe the bot to app_mention and message.groups for a private channel or message.channels for a public one. Enable the corresponding history and chat write scopes. Invite the bot into the channel and link requester identities. Confirm the bot can read conversations.replies for the target channel before enabling the feature.
+3. Use a github.issue_comment polling source with filter.repo pointing to the repository, an explicit, nonempty filter.labels allowlist, requester_roles set to [write] and ignore_bots set to true. Apply the chosen label to the issue or PR before commenting. The App needs access to read the repository and read and write issue and review comments. The existing admission checks still run before the thread history lookup. Other applications of the signed webhook parser retain command-only behavior.
+4. Set FACTORY_THREAD_WORKFLOW=conversation.reply and FACTORY_SLACK_BOT_USER_ID to the user ID of this bot on the coordinator. The workflow must be a trusted, read-only workflow. Run factory validate against your team policy and restart the coordinator using the forked CLI. Leave the environment variables unset for stock behavior. Drain pending deliveries before disabling.
+5. Try a private test thread. State a quantity in the parent and add a second message with a conversion rule. Mention the bot and ask for the result. Correct the quantity without a tag. Then ask the same question in an unrelated thread. It should receive no reply until invited.
+
+## Behavior
+
+- Invite the bot once per Slack thread. The same linked requester can continue without tagging. A plain top-level message, other bot messages, edits, and messages addressed to someone else are ignored. History is limited to the current thread. An initial imperative such as implement can still select the configured coding workflow. Use an explicit mention followed by run and a task to start coding inside a discussion. Slash commands continue to use their existing flow.
+- Start a labeled GitHub discussion with /factory ask or a leading bot mention. Plain comments can follow an existing conversation or an active run owned by that requester. Inline replies are sent to the original review comment ID. They never submit reviews. The standard run, guide, interrupt, retry and cancel commands retain their normal authorization. Code changes still go through the repository's own policy.
+- An outstanding question is answered on the original run with its exact question ID. Plain statements during a running coding stage can be sent as next-turn guidance. Timing affects whether guidance is used. Ordinary Q&A starts a read-only workflow for each turn with bounded prior context. This does not resume an arbitrary CLI process, rewrite a blocked PR or cast a vote.
+- For GitHub discussions the publisher uses the proposed patch excerpts if available. The checkout still starts on the repository's configured base. The native issue status outbox handles original coding questions. A human approval remains separate from a thread message.
+
+## Limits and operations
+
+The active coordinator owns a private conversations.json file. It checkpoints run bindings, delivery fingerprints and retry times. Bindings expire after seven days. The existing admission and workflow stores retain message content under their own policies. Use this only where everyone who can read the channel is entitled to see the repository's responses. Never use a conversation or previous messages as authority to merge or approve. Model answers still require review.
+
+The Slack lookup reads up to five pages of 100 messages. GitHub reads up to 100 comments and excerpts of up to 15 changed files. Context contains a bounded root and recent excerpts. Very long histories, lost messages, late edits and ambiguous runs can require a new explicit request. Retry reconciliation uses Slack message metadata and GitHub hidden markers. This is best effort with bounded history. A single active writer is required. The approval and restricted-run checks are still in force. Pilot use does not establish HA or independent review completion.
+
+## Verification
+
+Use the pinned toolchain at the repository root. Run the following in an isolated checkout with dependencies installed.
+
+```sh
+targets="packages/cli/test/up-conversations.test.ts packages/intake/test/github-comment.test.ts packages/intake/test/github-comment-poll.test.ts packages/cli/test/up-intake-github.test.ts packages/cli/test/up-people.test.ts packages/slack/test packages/cli/test/up-reviews.test.ts packages/cli/test/up-checks.test.ts"
+node node_modules/vitest/vitest.mjs run --maxWorkers=2 $targets
+bun test $targets
+./node_modules/.bin/tsc -p tsconfig.json
+```
