@@ -389,6 +389,9 @@ export function agentRunFacts(events: readonly FactoryEvent[]) {
         break;
       }
       case "artifact.recorded": {
+        // Version 2 records an opaque handle, not a manifest. A transcript
+        // must not hide a gated change or trigger a restricted blob read.
+        if (e.typeVersion === 2) break;
         const m = p.manifest as {
           hash: string;
           type: string;

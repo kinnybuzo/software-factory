@@ -658,6 +658,13 @@ describe("createAgentCheckPublisher", () => {
           },
         },
       }),
+      ...(["transcript", "control_transcript"] as const).map(
+        (slot) =>
+          ({
+            ...envelope("artifact.recorded", { runId: RUN, slot }),
+            typeVersion: 2,
+          }) as FactoryEvent,
+      ),
       ...h.recorded.map((r) => envelope(r.type, r.payload)),
     ];
     const fake = await createFakeGitHub({ repos: [{ slug: SLUG, checks: [] }] });
