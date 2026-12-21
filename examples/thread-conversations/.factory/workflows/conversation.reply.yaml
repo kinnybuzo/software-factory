@@ -1,0 +1,19 @@
+apiVersion: factory/v1beta1
+kind: WorkflowTemplate
+metadata:
+  name: conversation.reply
+  domain: software
+  version: 1
+spec:
+  defaults:
+    limits: { max_cost_usd: 5, max_minutes: 5, max_gate_retries: 0 }
+  artifacts:
+    answer: { type: text/markdown }
+  gates:
+    secret_scan: { kind: builtin.secret_scan, enforcement: hard_mandatory }
+  stages:
+    - id: respond
+      kind: agent
+      agent: respond
+      permissions: read_only
+      outputs: [answer]

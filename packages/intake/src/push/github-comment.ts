@@ -11,6 +11,7 @@ const maxFutureMs = 300_000;
 
 export type GitHubCommentOptions = {
   /** Replaces /factory. A configured bot mention is also accepted. */
+  conversations?: boolean;
   prefix?: string;
   botLogin?: string;
 };
@@ -24,6 +25,7 @@ export type GitHubCommentCommand = { kind: "run"; instructions?: string } | GitH
 
 export type ParsedGitHubComment =
   | GitHubCommentCommand
+  | { kind: "reply"; text: string; tagged: boolean }
   | { kind: "ignored"; reason: "not_a_command" | "comment_edited" }
   | {
       kind: "rejected";
@@ -56,8 +58,11 @@ export function githubCommentCommandParser(options: GitHubCommentOptions) {
     const text = body.trimStart();
     const head = /^(\S+)(?:[^\S\r\n]+(\S+))?/.exec(text);
     const trigger = head?.[1]?.toLowerCase();
-    if (!head || !trigger || !prefixes.includes(trigger))
+    if (!head || !trigger || !prefixes.includes(trigger)) {
+      if (options.conversations && text && !/^([/@>`]|~~~|<!--)/.test(text))
+        return { kind: "reply", tagged: false, text: redact(text).slice(0, 4000) };
       return { kind: "ignored", reason: "not_a_command" };
+    }
     const args = redact(text.slice(head[0].length).trim());
     const command = head[2]?.toLowerCase();
     switch (command) {
@@ -77,6 +82,10 @@ export function githubCommentCommandParser(options: GitHubCommentOptions) {
       case "cancel":
         return args ? { kind: "rejected", reason: "unexpected_arguments" } : { kind: command };
       default:
+        if (options.conversations && (command === "ask" || trigger.startsWith("@"))) {
+          const question = command === "ask" ? args : redact(text.slice(trigger.length).trim());
+          if (question) return { kind: "reply", tagged: true, text: question.slice(0, 4000) };
+        }
         return { kind: "rejected", reason: "unknown_command" };
     }
   };

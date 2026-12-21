@@ -41,7 +41,25 @@ import { slackAdapter } from "./slack.ts";
 
 type RequesterDirectory = Pick<DirectoryView, "resolve" | "roles"> &
   Partial<Pick<DirectoryView, "mode" | "user">>;
-type PushCoordinator = Pick<Coordinator, "recordIntake" | "submitWorkItem"> &
+export type ThreadTurn = {
+  address: string;
+  identity: import("@agentrail/contracts").Identity;
+  mode: "ask" | "run" | "answer" | "guide";
+  /** Exact inbound Slack message, distinct from the thread root. */
+  messageTs?: string;
+  runId?: string;
+  questionId?: string;
+  workItemId?: string;
+  text: string;
+};
+export type ThreadHandler = {
+  prepare(event: IntakeObservation, work: WorkItemRequest): Promise<ThreadTurn | false | undefined>;
+  apply(turn: ThreadTurn, work: WorkItemRequest): Promise<Result<void>>;
+};
+type PushCoordinator = { threads?: ThreadHandler } & Pick<
+  Coordinator,
+  "recordIntake" | "submitWorkItem"
+> &
   Partial<GitHubCommentCoordinator>;
 const identifier = /^[a-z][a-z0-9_]{0,62}$/;
 const workflowRef = /^([a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?)(?:@[1-9][0-9]*)?$/;
@@ -144,6 +162,7 @@ export type PushMatch =
   | {
       record: IntakeEventReceivedPayload;
       request: WorkItemRequest;
+      turn?: ThreadTurn;
       action?: never;
       onRejected?: never;
     }
@@ -531,8 +550,11 @@ export function createPushIntake(options: PushIntakeOptions) {
 
     const secrets = sourceSecrets.get(comment.source.id)?.secrets ?? [];
     const command = comment.command;
-    if (command.kind === "run") {
+    if (command.kind === "reply" && !coordinator.threads)
+      return { ok: true, value: rejectGitHubComment(candidate, "thread_handler_required") };
+    if (command.kind === "run" || command.kind === "reply") {
       const work = request.request;
+      if (command.kind === "reply") work.body = command.text;
       work.title = redact(work.title, secrets).slice(0, 200);
       if (work.body !== undefined) work.body = redact(work.body, secrets).slice(0, 20_000);
       if (work.labels) work.labels = work.labels.map((label) => redact(label, secrets));
@@ -585,7 +607,11 @@ export function createPushIntake(options: PushIntakeOptions) {
       return unavailable("GitHub comment run actions are unavailable");
     const recorded = await coordinator.recordIntake(match.record);
     if (!recorded.ok) return recorded;
-    if (match.request) {
+    if (match.request && match.turn) {
+      if (!coordinator.threads) return unavailable("Thread handler unavailable");
+      const sent = await coordinator.threads.apply(match.turn, match.request);
+      if (!sent.ok) return sent;
+    } else if (match.request) {
       const submitted = await coordinator.submitWorkItem(match.request);
       if (!submitted.ok) return submitted;
     }
@@ -632,6 +658,29 @@ export function createPushIntake(options: PushIntakeOptions) {
         ? await prepareGitHubComment(selected, coordinator)
         : { ok: true as const, value: selected };
     if (!decision.ok) return decision;
+    if (decision.value.request && coordinator.threads) {
+      const { request, record } = decision.value;
+      const turn = await coordinator.threads.prepare(observation, request);
+      if (turn === false) {
+        const { workItemId: _id, workflow: _workflow, ...rest } = record;
+        return apply(
+          store.commit(
+            { record: { ...rest, outcome: "ignored", reason: "outside_conversation" } },
+            eventTime,
+          ),
+          coordinator,
+          store,
+        );
+      }
+      if (turn) {
+        decision.value.turn = turn;
+        if (request.workflow) record.workflow = request.workflow.split("@")[0] as string;
+        if (turn.runId && turn.workItemId) {
+          record.reason = "run_action_matched";
+          record.workItemId = turn.workItemId;
+        }
+      }
+    }
     // Preserve run action bindings across redelivery, even if the maximum age changes later.
     return apply(
       store.commit(decision.value, decision.value.action ? undefined : eventTime),

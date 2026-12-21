@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import type { RejectionNotice, reader } from "@agentrail/intake";
 import { blobPolicies, type TeamOptions } from "@agentrail/server";
-import type { WebSocketLike } from "@agentrail/slack";
+import { slackWebApi, type WebSocketLike } from "@agentrail/slack";
 import {
   type BlobStore,
   contextReservations,
@@ -25,6 +25,7 @@ import {
 import type { AgentsInput, AgentsRuntime, AgentsStarted } from "./up-agents-types.ts";
 import type { wireContext } from "./up-context.ts";
 import type { wireContextPrompt } from "./up-context-prompt.ts";
+import { conversations } from "./up-conversations.ts";
 import {
   factoryTailnetGitRelay,
   listenRemoteFactoryMcp,
@@ -365,6 +366,49 @@ export async function startAgentsRuntime(
     warn(
       "Slack: its cards and the link page point at this machine's loopback web app; pass --web-port so teammates can open them over the tailnet",
     );
+  const channelCoordinator = routed(coordinator, engine, gate);
+  const botUser = env.FACTORY_SLACK_BOT_USER_ID;
+  const threadWorkflow = env.FACTORY_THREAD_WORKFLOW;
+  const chats = threadWorkflow
+    ? conversations({
+        stateDir: input.stateDir,
+        now,
+        workflow: threadWorkflow,
+        noChangeReason: async (id) => {
+          const last = (await runEvents(source, id)).findLast(
+            (e) => e.type === "run.status_changed",
+          );
+          return last?.type === "run.status_changed" &&
+            last.payload.to === "no_op" &&
+            last.payload.reason === "no_op"
+            ? last.payload.detail
+            : undefined;
+        },
+        web: config.web,
+        github: config.github,
+        login: bot.login,
+        runs: engine,
+        blobs,
+        ...(integrations.slack && botUser
+          ? {
+              slack: {
+                bot: botUser,
+                triage: env.FACTORY_SLACK_THREAD_TRIAGE === "1",
+                team: integrations.slack.team,
+                web: slackWebApi({ ...integrations.slack, fetch: transport }),
+              },
+            }
+          : {}),
+        restricted: async (id) => {
+          await source.sync();
+          return source.restrictedRun ? await source.restrictedRun(id) : true;
+        },
+        warn,
+      })
+    : undefined;
+  const live = chats
+    ? { ...channelCoordinator, threads: chats.handler(channelCoordinator) }
+    : channelCoordinator;
   let people: Awaited<ReturnType<typeof wirePeople>> | undefined;
   let pushIntake: Awaited<ReturnType<NonNullable<typeof pushWiring>["start"]>> | undefined;
   try {
@@ -382,12 +426,13 @@ export async function startAgentsRuntime(
         directory,
         // Through the input gate (P2-R3d M2): Slack's intake and taps are refused, to be retried,
         // while factory up starts or drains, as the web's are.
-        coordinator: routed(coordinator, engine, gate),
+        coordinator: live,
         transport,
         ...(slack
           ? {
               slack: {
                 team: slack.team,
+                ...(chats?.slack ? { threads: chats.slack } : {}),
                 appToken: slack.appToken,
                 botToken: slack.botToken,
                 intake: {
@@ -421,10 +466,16 @@ export async function startAgentsRuntime(
     // sender retries it (P2-R3d M2).
     if (pushWiring)
       pushIntake = await pushWiring.start({
-        coordinator: githubCommentCoordinator(routed(coordinator, engine, gate), engine),
+        coordinator: {
+          ...githubCommentCoordinator(channelCoordinator, engine),
+          ...(chats ? { threads: chats.handler(channelCoordinator) } : {}),
+        },
         // Startup's replay of pending admissions isn't new input: the gate is still closed, and
         // the store's authority was checked before this (P2-R3f H1).
-        replay: githubCommentCoordinator(coordinator, engine),
+        replay: {
+          ...githubCommentCoordinator(coordinator, engine),
+          ...(chats ? { threads: chats.handler(coordinator) } : {}),
+        },
         directory,
       });
   } catch (error) {
@@ -627,6 +678,10 @@ export async function startAgentsRuntime(
       if (intake || reviews || pushIntake)
         loops.push(every(rt.intervalMs ?? 30_000, pollAll, warn));
       loops.push(every(rt.pollMs ?? 1000, watchRuns, warn));
+      if (chats) {
+        for (const kind of ["github", "slack"] as const)
+          loops.push(every(2000, () => chats.pollProvider(kind), warn));
+      }
       if (args.factoryMcpOrigin && plan?.httpsData && plan.https) {
         await factoryMcp.invalidateRemote();
         remoteMcp = await listenRemoteFactoryMcp({

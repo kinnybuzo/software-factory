@@ -410,3 +410,30 @@ it("renders only an opaque reference for a restricted approval", () => {
   expect(JSON.stringify(card)).not.toContain(approval.why);
   expect(card.text).toContain("opaque-ref");
 });
+
+it("targets message reactions and thread statuses independently with the bot token", async () => {
+  const bodies: unknown[] = [];
+  const api = slackWebApi({
+    appToken: "test-token-app",
+    botToken: "test-token-bot",
+    fetch: async (url, init) => {
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer test-token-bot");
+      bodies.push([url.pathname, JSON.parse(String(init.body))]);
+      if (url.pathname.includes("reactions."))
+        return Response.json({
+          ok: false,
+          error: url.pathname.endsWith("add") ? "already_reacted" : "no_reaction",
+        });
+      return Response.json({ ok: true });
+    },
+  });
+  const message = { channel: "C123", ts: "12.1" };
+  for (const add of [true, false])
+    expect((await api.reaction?.(message, "eyes", add))?.ok).toBe(true);
+  await api.threadStatus?.("C123", "10.1", "");
+  expect(bodies).toEqual([
+    ["/api/reactions.add", { channel: "C123", timestamp: "12.1", name: "eyes" }],
+    ["/api/reactions.remove", { channel: "C123", timestamp: "12.1", name: "eyes" }],
+    ["/api/assistant.threads.setStatus", { channel_id: "C123", thread_ts: "10.1", status: "" }],
+  ]);
+});

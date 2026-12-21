@@ -49,6 +49,7 @@ export type PeopleOptions = {
   transport: NotificationTransport;
   slack?: {
     team: string;
+    threads?: NonNullable<Parameters<typeof createSlackApp>[0]["threads"]>;
     appToken: string;
     botToken: string;
     intake: PushIntakeOptions;
@@ -113,6 +114,7 @@ export async function wirePeople(options: PeopleOptions) {
     const app = createSlackApp({
       sources: sources.map((s) => s.id as string),
       teams: [config.team],
+      ...(config.threads ? { threads: config.threads } : {}),
       clock: { ...systemClock, now },
       intake: intake.value,
       admissions,

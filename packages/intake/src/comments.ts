@@ -26,6 +26,7 @@ export function githubCommentPermission(get: Get): GitHubCommentPermission {
 export type GitHubCommentPollOptions = Connection &
   GitHubCommentOptions & {
     sourceId: string;
+    inline?: boolean;
     repo: string;
     cursorPath: string;
     /** Match the source's maximum age. Defaults to one day. */
@@ -114,11 +115,11 @@ async function boundedJson(response: Response): Promise<unknown> {
   }
 }
 
-function issueNumber(value: unknown, repo: string, api: URL) {
+function issueNumber(value: unknown, repo: string, api: URL, inline = false) {
   if (typeof value !== "string" || value.length > 2048) return undefined;
   const url = new URL(value);
   if (url.origin !== api.origin || url.username || url.password) return undefined;
-  const path = `${api.pathname}repos/${repo}/issues/`;
+  const path = `${api.pathname}repos/${repo}/${inline ? "pulls" : "issues"}/`;
   if (!url.pathname.toLowerCase().startsWith(path.toLowerCase())) return undefined;
   const number = url.pathname.slice(path.length);
   return /^\d+$/.test(number) ? positiveId(Number(number)) : undefined;
@@ -134,7 +135,13 @@ export function createGitHubCommentPoller(options: GitHubCommentPollOptions) {
   const scope = JSON.stringify([options.host, api.href, sourceId, repo]);
   let cursor = readCursor(cursorPath, scope);
   const stop = new AbortController();
-  const { get } = reader(options, { until: 0, failures: 0 }, now, stop.signal, () => {});
+  const { get, reviewComment } = reader(
+    options,
+    { until: 0, failures: 0 },
+    now,
+    stop.signal,
+    () => {},
+  );
   const parse = githubCommentCommandParser(options);
   let polling: Promise<Result<void>> | undefined;
 
@@ -156,7 +163,10 @@ export function createGitHubCommentPoller(options: GitHubCommentPollOptions) {
         page: String(page),
       });
       const cached: Page | undefined = current.pages[page];
-      const response = await get(`repos/${repo}/issues/comments?${query}`, cached?.etag);
+      const response = await get(
+        `repos/${repo}/${options.inline ? "pulls" : "issues"}/comments?${query}`,
+        cached?.etag,
+      );
       let result: Page;
       if (response.status === 304) {
         if (!cached?.etag) throw Error("Unexpected GitHub comment 304 response");
@@ -167,7 +177,12 @@ export function createGitHubCommentPoller(options: GitHubCommentPollOptions) {
           throw Error("Invalid GitHub comment page");
         for (const value of comments) {
           const comment = object(value);
-          const number = issueNumber(comment?.issue_url, repo, api);
+          const number = issueNumber(
+            options.inline ? comment?.pull_request_url : comment?.issue_url,
+            repo,
+            api,
+            options.inline,
+          );
           if (!number) throw Error("Invalid GitHub comment issue reference");
           if (!subjects.has(number)) {
             const issue = await get(`repos/${repo}/issues/${number}`, null, [404, 410]);
@@ -186,9 +201,62 @@ export function createGitHubCommentPoller(options: GitHubCommentPollOptions) {
             repo,
             subject,
             comment,
-            parse,
+            options.inline
+              ? (raw) => {
+                  const parsed = parse(raw);
+                  // Review text cannot execute commands or vote on a change.
+                  return parsed.kind === "reply"
+                    ? parsed
+                    : { kind: "ignored", reason: "not_a_command" };
+                }
+              : parse,
           );
           if (!observation) throw Error("Invalid GitHub comment observation");
+          if (options.inline) {
+            if (observation.target.kind !== "pull_request") continue;
+            const id = positiveId(comment?.id);
+            const root = positiveId(comment?.in_reply_to_id ?? id);
+            if (!id || !root) continue;
+            // GitHub can publish a new review comment after creating it.
+            // REST reports this like an edit. Only restore read-only replies
+            // when GitHub confirms the exact original, unedited revision.
+            if (
+              observation.command.kind === "ignored" &&
+              observation.command.reason === "comment_edited" &&
+              typeof comment?.node_id === "string" &&
+              comment.node_id.length <= 256 &&
+              typeof comment.body === "string" &&
+              typeof comment.updated_at === "string" &&
+              !observation.actor?.bot &&
+              at - Date.parse(observation.occurredAt ?? "") <= lookbackMs
+            ) {
+              const parsed = parse(comment.body);
+              if (parsed.kind === "reply") {
+                const result = object(await boundedJson(await reviewComment(comment.node_id)));
+                const node = object(object(result?.data)?.node);
+                if (
+                  !result?.errors &&
+                  node &&
+                  node.id === comment.node_id &&
+                  node.body === comment.body &&
+                  node.lastEditedAt === null &&
+                  node.createdAt === comment.created_at &&
+                  node.publishedAt === comment.updated_at &&
+                  node.updatedAt === comment.updated_at
+                ) {
+                  observation.command = parsed;
+                  observation.fields.command = parsed.kind;
+                }
+              }
+            }
+            observation.deliveryId = `${sourceId}:line:${id}`;
+            observation.fields.root = root;
+            observation.fields.line =
+              String(comment?.path ?? "").slice(0, 250) +
+              ":" +
+              String(comment?.line ?? comment?.original_line ?? "");
+            observation.fields.hunk = String(comment?.diff_hunk ?? "").slice(-3000);
+          }
           const result = await receive(observation, at);
           if (!result.ok) return result;
         }

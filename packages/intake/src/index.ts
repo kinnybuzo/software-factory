@@ -50,6 +50,8 @@ export {
   type GitHubCommentRunCommand,
   type PushIntakeOptions,
   type PushMatch,
+  type ThreadHandler,
+  type ThreadTurn,
 } from "./push/matcher.ts";
 export { pagerDutyAdapter } from "./push/pagerduty.ts";
 export { sentryAdapter } from "./push/sentry.ts";

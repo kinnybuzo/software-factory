@@ -132,4 +132,70 @@ describe("GitHub comment polling", () => {
     expect(await lookup(repo, { kind: "github", login: "alex", id: 63 })).toBe(0);
     expect(get).toHaveBeenCalledWith(`repos/${repo}/collaborators/alex/permission`, null, [404]);
   });
+  it("checks publication metadata before admitting a delayed inline reply", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "intake-inline-"));
+    try {
+      const later = new Date(Date.parse(comment.created_at) + 1000).toISOString();
+      const rows = ["delayed", "edited", "mismatch", "command", "missing"].map((node_id, i) => ({
+        ...comment,
+        id: 1235 + i,
+        node_id,
+        updated_at: later,
+        body: node_id === "command" ? "/factory run change" : "How many boxes?",
+        pull_request_url: `${baseUrl}/repos/${repo}/pulls/18`,
+        in_reply_to_id: 1200,
+      }));
+      const observed: GitHubCommentObservation[] = [];
+      const calls: string[] = [];
+      const poller = createGitHubCommentPoller({
+        sourceId,
+        repo,
+        baseUrl,
+        host: "github.example",
+        tokenProvider: staticToken("test-token-fake-forge"),
+        cursorPath: join(dir, "comments.json"),
+        inline: true,
+        conversations: true,
+        now: () => now,
+        fetch: async (url, request) => {
+          if (url.pathname.endsWith("/18")) return Response.json(pull);
+          if (url.pathname.endsWith("/pulls/comments")) return Response.json(rows);
+          expect(url.pathname).toBe("/graphql");
+          expect(request.method).toBe("POST");
+          const id = JSON.parse(String(request.body)).variables.id;
+          calls.push(id);
+          if (id === "missing") return Response.json({ data: { node: null } });
+          return Response.json({
+            data: {
+              node: {
+                id,
+                body: id === "mismatch" ? "Different text" : "How many boxes?",
+                createdAt: comment.created_at,
+                updatedAt: later,
+                publishedAt: later,
+                lastEditedAt: id === "edited" ? later : null,
+              },
+            },
+          });
+        },
+        receive: async (event) => {
+          observed.push(event);
+          return { ok: true, value: undefined };
+        },
+      });
+      expect((await poller.poll()).ok).toBe(true);
+      expect(calls).toEqual(["delayed", "edited", "mismatch", "missing"]);
+      expect(observed.map((c) => c.command.kind)).toEqual([
+        "reply",
+        "ignored",
+        "ignored",
+        "ignored",
+        "ignored",
+      ]);
+      expect(observed[0]?.fields).toMatchObject({ command: "reply", root: 1200 });
+      expect(observed[0]?.occurredAt).toBe(new Date(comment.created_at).toISOString());
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

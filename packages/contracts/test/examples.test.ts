@@ -52,6 +52,7 @@ describe("examples", () => {
   it("include every example the Phase 0 plan asks for", () => {
     expect(named("Factory")).toEqual(["acme-web"]);
     expect(named("WorkflowTemplate").sort()).toEqual([
+      "conversation.reply",
       "dev.issue-to-pr",
       "dev.split-feature",
       "devops.plan-apply",

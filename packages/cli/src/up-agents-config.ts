@@ -297,6 +297,7 @@ export async function loadAgentsConfig(
           stateDir: input.stateDir,
           sources: pushSettings.sources,
           github: { ...connection, repos, botLogin: bot.login },
+          conversations: !!env.FACTORY_THREAD_WORKFLOW,
           sourceSecrets: pushSettings.sourceSecrets,
           ...(factoryDoc?.spec?.intake?.admission
             ? { admission: factoryDoc.spec.intake.admission }

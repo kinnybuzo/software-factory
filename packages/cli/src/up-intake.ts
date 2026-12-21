@@ -33,6 +33,7 @@ import { intakeCursor } from "./up-intake-cursor.ts";
 
 type IntakeOptions = Omit<PushIntakeOptions, "adapters"> & {
   stateDir: string;
+  conversations?: boolean;
   hooks?: { serve: Serve; port: number; hostname?: string };
   relays?: readonly { connection: RelayConnection; endpoint: RelayEndpoint }[];
   linear?: LinearInstallation & { sourceId: string; client: LinearClient; poll?: boolean };
@@ -277,30 +278,48 @@ export function wireIntake(options: IntakeOptions) {
             typeof source.filter?.maxAge === "string" ? source.filter.maxAge : undefined,
           );
           const repos = typeof filterRepo === "string" ? [filterRepo] : github.repos;
-          return [...new Set(repos.map(repository))].map((repo) => {
-            const poller = createGitHubCommentPoller({
-              ...github,
-              ...commentOptions,
-              sourceId,
-              repo,
-              ...(lookbackMs === undefined ? {} : { lookbackMs }),
-              cursorPath: join(
-                stateDir,
-                `github-comments-${sourceId}-${encodeURIComponent(`${github.host}/${repo}`)}.json`,
-              ),
-              now,
-              receive: async (event, at) =>
-                intake.processPolledGitHubComment(event, at, await directory(), coordinator, store),
-            });
-            polls.push({
-              sourceId,
-              async run() {
-                const result = await poller.poll();
-                if (!result.ok) throw Error(result.error.message);
-              },
-            });
-            return poller;
-          });
+          return [...new Set(repos.map(repository))].flatMap((repo) =>
+            (options.conversations &&
+            Array.isArray(source.filter?.labels) &&
+            source.filter.labels.length
+              ? [false, true]
+              : [false]
+            ).map((inline) => {
+              const poller = createGitHubCommentPoller({
+                ...github,
+                ...commentOptions,
+                inline,
+                conversations:
+                  options.conversations === true &&
+                  Array.isArray(source.filter?.labels) &&
+                  source.filter.labels.length > 0,
+                sourceId,
+                repo,
+                ...(lookbackMs === undefined ? {} : { lookbackMs }),
+                cursorPath: join(
+                  stateDir,
+                  `github-comments-${inline ? "inline-" : ""}${sourceId}-${encodeURIComponent(`${github.host}/${repo}`)}.json`,
+                ),
+                now,
+                receive: async (event, at) =>
+                  intake.processPolledGitHubComment(
+                    event,
+                    at,
+                    await directory(),
+                    coordinator,
+                    store,
+                  ),
+              });
+              polls.push({
+                sourceId,
+                async run() {
+                  const result = await poller.poll();
+                  if (!result.ok) throw Error(result.error.message);
+                },
+              });
+              return poller;
+            }),
+          );
         })
       : [];
 
