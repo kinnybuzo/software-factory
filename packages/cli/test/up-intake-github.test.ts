@@ -40,6 +40,78 @@ function comment(id: number, body: string, user = alex, number = issue.number) {
 }
 
 describe("factory up GitHub comment intake", () => {
+  it("polls both GitHub comment streams for a repository without requiring a label", async () => {
+    const stateDir = mkdtempSync(join(tmpdir(), "sf-comments-"));
+    const records: IntakeEventReceivedPayload[] = [];
+    const wiring = wireIntake({
+      stateDir,
+      sources: [{ id: sourceId, type: "github.issue_comment", filter: { repo }, workflow: "fix" }],
+      sourceSecrets: [],
+      conversations: true,
+      github: {
+        host: "github.example",
+        baseUrl: api,
+        tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-github" }) },
+        repos: [repo],
+        fetch: async (url) => {
+          if (url.pathname.endsWith("/issues/comments"))
+            return Response.json([comment(201, "Can you continue?", alex, 18)]);
+          if (url.pathname.endsWith("/pulls/comments"))
+            return Response.json([
+              {
+                ...comment(202, "How does this work?", alex, 18),
+                pull_request_url: `${api}/repos/${repo}/pulls/18`,
+              },
+            ]);
+          if (url.pathname.endsWith("/issues/18")) return Response.json(pull);
+          if (url.pathname.endsWith("/collaborators/alex/permission"))
+            return Response.json({ user: alex, permission: "write" });
+          throw Error(`Unexpected fake GitHub path ${url.pathname}`);
+        },
+      },
+      now: () => now,
+    });
+    const coordinator = {
+      threads: {
+        prepare: async () => false as const,
+        apply: async () => {
+          throw Error("Unrelated thread");
+        },
+      },
+      async recordIntake(record: IntakeEventReceivedPayload) {
+        records.push(record);
+        return { ok: true as const, value: undefined };
+      },
+      async submitWorkItem() {
+        throw Error("Unrelated comment must not start a run");
+      },
+    };
+    const running = await wiring.start({
+      coordinator,
+      directory: () => ({
+        mode: "team",
+        resolve: () => requester,
+        roles: () => ["requester"],
+        user: () => ({
+          id: requester.id,
+          status: "active",
+          roles: ["requester"],
+          identities: [{ kind: "github", login: alex.login, id: alex.id }],
+        }),
+      }),
+    });
+    try {
+      await running.poll();
+      expect(records.map((r) => r.reason)).toEqual([
+        "outside_conversation",
+        "outside_conversation",
+      ]);
+    } finally {
+      await running.close();
+      rmSync(stateDir, { recursive: true, force: true });
+    }
+  });
+
   it("replays persisted gate guidance after the action moves the run back to an agent", async () => {
     const dir = mkdtempSync(join(tmpdir(), "sf-p3-f2-comments-"));
     try {

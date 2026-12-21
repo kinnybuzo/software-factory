@@ -278,21 +278,18 @@ export function wireIntake(options: IntakeOptions) {
             typeof source.filter?.maxAge === "string" ? source.filter.maxAge : undefined,
           );
           const repos = typeof filterRepo === "string" ? [filterRepo] : github.repos;
+          // Explicit repo scoping is sufficient for opt-in threads. Keep label filters
+          // in the normal admission path and unscoped installations command-only.
+          const conversations =
+            options.conversations === true &&
+            (typeof filterRepo === "string" || Array.isArray(source.filter?.labels));
           return [...new Set(repos.map(repository))].flatMap((repo) =>
-            (options.conversations &&
-            Array.isArray(source.filter?.labels) &&
-            source.filter.labels.length
-              ? [false, true]
-              : [false]
-            ).map((inline) => {
+            (conversations ? [false, true] : [false]).map((inline) => {
               const poller = createGitHubCommentPoller({
                 ...github,
                 ...commentOptions,
                 inline,
-                conversations:
-                  options.conversations === true &&
-                  Array.isArray(source.filter?.labels) &&
-                  source.filter.labels.length > 0,
+                conversations,
                 sourceId,
                 repo,
                 ...(lookbackMs === undefined ? {} : { lookbackMs }),
