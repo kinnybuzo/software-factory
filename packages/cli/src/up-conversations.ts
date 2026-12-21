@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { GitHubClient } from "@agentrail/github";
 import { redact } from "@agentrail/github";
-import type { GitHubCommentObservation, IntakeObservation, ThreadHandler } from "@agentrail/intake";
+import type {
+  GitHubCommentObservation,
+  IntakeObservation,
+  ThreadHandler,
+  ThreadTurn,
+} from "@agentrail/intake";
 import type { SlackWebApi } from "@agentrail/slack";
 import {
   type BlobStore,
@@ -74,7 +79,7 @@ export function selectTurn(
   explicit: boolean,
   waiting: boolean,
   active: boolean,
-) {
+): ThreadTurn["mode"] | undefined {
   if (!explicit && !bound) return;
   if (/^(approve|approved|reject|merge|cancel|retry|waive|deploy)[.!]?$/i.test(text)) return;
   if (waiting) return "answer";
