@@ -448,12 +448,18 @@ export function conversations(o: Options) {
     if (pr && v.workItem.repo) msg += `\n${o.web}/${v.workItem.repo}/pull/${pr}`;
     const marker = fingerprint(`${key}:${phase}:${String(pr ?? 0)}`);
     if (e.done || e.delivered === marker) return;
-    const formatted = t.kind === "slack" ? msg.replace(/\*\*([^*\n]+)\*\*/g, "*$1*") : msg;
-    const text = clean(formatted)
-      .replace(/@/g, "@\u200b")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .slice(0, 3400);
+    const safe = clean(msg).replace(/@/g, "@\u200b");
+    // Slack interprets <...> as mentions and links. Preserve comparison
+    // operators in GitHub code spans while preventing injected HTML markers.
+    const text = (
+      t.kind === "slack"
+        ? safe
+            .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
+            .replaceAll("&", "&amp;")
+            .replaceAll("<", "&lt;")
+            .replaceAll(">", "&gt;")
+        : safe.replace(/<(?=[a-zA-Z/!?])/g, "&lt;")
+    ).slice(0, 3400);
     const retry = e.pending === marker;
     e.pending = marker;
     save();

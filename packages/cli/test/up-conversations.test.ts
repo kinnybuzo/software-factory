@@ -75,6 +75,7 @@ function fixture(options?: {
   warn?: (message: string) => void;
   triage?: boolean;
   feedback?: Partial<SlackWebApi>;
+  answer?: string;
 }) {
   const stateDir = mkdtempSync(join(tmpdir(), "sf-threads-"));
   const emitted: string[] = [];
@@ -108,7 +109,7 @@ function fixture(options?: {
       runs: { active: async () => Object.keys(runs), view: async (id) => runs[id] ?? null },
       blobs: {
         get: async () => ({
-          content: new TextEncoder().encode("**Three boxes**"),
+          content: new TextEncoder().encode(options?.answer ?? "**Three boxes**"),
           mediaType: "text/markdown",
         }),
       },
@@ -252,15 +253,19 @@ it("answers a pending question once on its original run without posting restrict
 });
 
 it("publishes inline under the original review root and excludes other review conversations", async () => {
-  const f = fixture();
+  const f = fixture({ answer: "`amount < 0` or `amount >= 50` <!-- forged -->" });
   try {
     const calls: string[] = [];
+    let posted = "";
     const github = createGitHubClient({
       baseUrl: "https://api.github.example",
       tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-write" }) },
       fetch: async (url, init) => {
         calls.push(`${init.method ?? "GET"} ${url.pathname}`);
-        if (init.method === "POST") return Response.json({ id: 98 });
+        if (init.method === "POST") {
+          posted = JSON.parse(String(init.body)).body;
+          return Response.json({ id: 98 });
+        }
         if (url.pathname.endsWith("issues/1"))
           return Response.json({ number: 1, title: "Packing", pull_request: {} });
         return Response.json([
@@ -293,6 +298,8 @@ it("publishes inline under the original review root and excludes other review co
     await h.apply(turn, w);
     await c.poll();
     await c.poll();
+    expect(posted).toContain("`amount < 0` or `amount >= 50`");
+    expect(posted).not.toContain("<!-- forged");
     expect(calls.filter((x) => x.startsWith("POST"))).toEqual([
       "POST /repos/example/test/pulls/1/comments/44/replies",
     ]);
@@ -510,6 +517,44 @@ it("retries cosmetic rate limits independently without double posting an answer"
     clock += 5100;
     await f.make().poll();
     expect(attempts).toBe(2);
+    expect(f.emitted).toHaveLength(1);
+  } finally {
+    f.close();
+  }
+});
+
+it("removes the working indicator when a turn fails", async () => {
+  const calls: string[] = [];
+  const f = fixture({
+    feedback: {
+      reaction: async (_m, name, add) => {
+        calls.push((add ? "+" : "-") + name);
+        return { ok: true, value: undefined };
+      },
+      threadStatus: async (_c, _r, status) => {
+        calls.push(status);
+        return { ok: true, value: undefined };
+      },
+    },
+  });
+  try {
+    const c = f.make(),
+      w = f.work("failure");
+    const h = c.handler({
+      ...f.sender,
+      submitWorkItem: async (work) => {
+        const result = await f.sender.submitWorkItem(work);
+        Object.assign(f.current(), { status: "running" });
+        return result;
+      },
+    });
+    const t = await h.prepare(f.event, w);
+    if (!t) throw Error("turn");
+    await h.apply(t, w);
+    await c.poll();
+    Object.assign(f.current(), { status: "failed" });
+    await c.poll();
+    for (const value of ["+eyes", "-eyes", "+x", ""]) expect(calls).toContain(value);
     expect(f.emitted).toHaveLength(1);
   } finally {
     f.close();
