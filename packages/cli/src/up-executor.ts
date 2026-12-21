@@ -14,12 +14,15 @@
 import {
   type AgentStageDeps,
   defaultHarnesses,
+  defaultHarnessModel,
   type HarnessFactory,
+  harnessModel,
   leasedExecutor,
   runAgentAttempt,
 } from "@agentrail/agent-stage";
 import type { Limits } from "@agentrail/contracts";
 import type { CatalogEntry } from "@agentrail/judge";
+import { type PriceTable, priceFor } from "@agentrail/model-proxy";
 import type {
   AgentStageExecutor,
   AgentStageHooks,
@@ -160,6 +163,7 @@ export function laneExecutor(options: LaneExecutorOptions): AgentStageExecutor {
       outcome = await runAgentAttempt(
         {
           ...options.deps,
+          ...attemptPrices(request, options.deps.priceTable),
           gitCredential,
           sandboxes: mcp?.deps.sandboxes ?? value.sandboxes,
           ...(mcp?.deps.mcpServers ? { mcpServers: mcp.deps.mcpServers } : {}),
@@ -187,4 +191,18 @@ export function laneExecutor(options: LaneExecutorOptions): AgentStageExecutor {
     }
     return outcome;
   });
+}
+
+/** Resolve the provider-qualified selector before the harness strips its prefix.
+ * Never persist a bare alias across attempts: vendors can reuse the same model id. */
+export function attemptPrices(
+  request: Pick<AgentStageRequest, "model" | "harness">,
+  prices?: PriceTable,
+): Pick<AgentStageDeps, "priceTable"> {
+  if (!prices) return {};
+  const selector = request.model ?? defaultHarnessModel(request.harness);
+  const model = harnessModel(selector);
+  if (!selector || !model) return {};
+  const price = priceFor(prices, selector);
+  return price ? { priceTable: { ...prices, [model]: price } } : {};
 }

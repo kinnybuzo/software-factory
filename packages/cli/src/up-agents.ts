@@ -609,6 +609,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     deps: {
       gitProxy: gitProxy as GitProxy,
       gitCredential: soloCredential,
+      priceTable: modelProxy.prices,
       blobs,
       skills: rt.skills ?? createGitSkillFetcher(),
       botIdentity: bot.git,

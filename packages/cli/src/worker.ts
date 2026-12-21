@@ -80,6 +80,7 @@ import { defaultStateDir } from "./up.ts";
 import { laneExecutor } from "./up-executor.ts";
 import { findFactoryNet } from "./up-git-proxy.ts";
 import { startHttpsLeaseRelay } from "./up-https-relay.ts";
+import { loadPricesFile } from "./up-model-proxy.ts";
 import { wirePreviews } from "./up-previews.ts";
 import { type AgentSandboxes, agentSandboxes } from "./up-sandboxes.ts";
 import { showAddress } from "./up-serve-workers.ts";
@@ -235,6 +236,9 @@ export async function startWorker(
   args: WorkerArgs,
   rt: WorkerRuntime,
 ): Promise<{ ok: true; started: WorkerStarted } | { ok: false; message: string }> {
+  const loaded = args.prices ? loadPricesFile(args.prices, rt.cwd) : undefined;
+  if (loaded && !loaded.ok)
+    return { ok: false, message: `--prices ${args.prices}: ${loaded.error.message}` };
   const env = rt.env ?? process.env;
   const host = rt.host ?? hostname;
   const stateDir = args.stateDir
@@ -475,6 +479,7 @@ export async function startWorker(
       },
       deps: {
         gitProxy: git,
+        ...(loaded ? { priceTable: loaded.value } : {}),
         // The coordinator's git proxy adds the forge credential: a worker never holds one.
         gitCredential: async () => ({
           ok: false,
