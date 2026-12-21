@@ -92,6 +92,10 @@ describe("opt-in conversations", () => {
     });
     expect(parseGitHubCommentCommand("what now?", flags).kind).toBe("reply");
     expect(parseGitHubCommentCommand("/factory cancel", flags).kind).toBe("cancel");
+    expect(parseGitHubCommentCommand("@example retry that last step please", flags).kind).toBe(
+      "reply",
+    );
+    expect(parseGitHubCommentCommand("/factory retry extra", flags).kind).toBe("rejected");
     expect(parseGitHubCommentCommand("> quoted", flags).kind).toBe("ignored");
   });
   it("does not convert conversation into a vote or a second coding run", () => {
@@ -107,6 +111,7 @@ function fixture(options?: {
   now?: () => number;
   warn?: (message: string) => void;
   triage?: boolean;
+  dispatch?: boolean;
   feedback?: Partial<SlackWebApi>;
   approvals?: ApprovalLookup;
   answer?: string;
@@ -139,6 +144,19 @@ function fixture(options?: {
       stateDir,
       now: options?.now ?? (() => 1700000400000),
       workflow: "conversation.reply",
+      ...(options?.dispatch
+        ? {
+            actions: {
+              directory: async () =>
+                ({
+                  mode: "team",
+                  canActAs: () => true,
+                }) as unknown as import("@agentrail/workflow").DirectoryView,
+              sender,
+              webBaseUrl: dashboard,
+            },
+          }
+        : {}),
       web: "https://example.invalid",
       login: "example[bot]",
       runs: { active: async () => Object.keys(runs), view: async (id) => runs[id] ?? null },
@@ -179,7 +197,7 @@ function fixture(options?: {
           throw Error(why);
         }),
     });
-  const sender: Parameters<ReturnType<typeof make>["handler"]>[0] = {
+  const sender: NonNullable<Parameters<typeof conversations>[0]["actions"]>["sender"] = {
     submitWorkItem: async (w) => {
       runs.r1 = {
         runId: "r1",
@@ -836,3 +854,117 @@ it("leaves GitHub run instructions, native actions and Slack slash commands on t
     f.close();
   }
 });
+
+for (const channel of ["slack", "github", "inline"] as const) {
+  it(`binds natural ${channel} follow-ups to the blocked run and dispatches once on recovery`, async () => {
+    const f = fixture({
+      dispatch: true,
+      triage: true,
+      answer: JSON.stringify({ action: "retry", message: "try again", pull: 7 }),
+    });
+    try {
+      const github = createGitHubClient({
+        baseUrl: "https://api.github.example",
+        tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-actor" }) },
+        fetch: async (url, init) => {
+          if (init.method === "POST") return Response.json({ id: 71 });
+          if (url.pathname.endsWith("permission"))
+            return Response.json({ permission: "admin", user: { id: 42 } });
+          if (url.pathname.endsWith("issues/7"))
+            return Response.json({ number: 7, title: "Paper", pull_request: {} });
+          if (url.pathname.endsWith("pulls/7"))
+            return Response.json({
+              number: 7,
+              draft: true,
+              merged: false,
+              state: "open",
+              user: { login: "example[bot]" },
+              head: {
+                ref: "factory/r_original/implement",
+                repo: { full_name: "example/test" },
+                sha: "a".repeat(40),
+              },
+              base: { ref: "main", repo: { full_name: "example/test" } },
+              changed_files: 2,
+            });
+          return Response.json([]);
+        },
+      });
+      const h = f.make(github).handler(f.sender);
+      const base = f.work("base");
+      const initial = await h.prepare(f.event, { ...base, workflow: "dev.issue-to-pr" });
+      if (!initial) throw Error("no turn");
+      const original = {
+        runId: "r_original",
+        workItem: base,
+        status: "blocked",
+        lastEventId: "b2",
+        reason: "policy_denied",
+        attempts: { implement: 1 },
+        current: { kind: "blocked", stage: { id: "review" } },
+        template: { name: "dev.issue-to-pr" },
+        artifacts: {
+          change: {
+            type: "git/change",
+            git: {
+              repo: "example/test",
+              branch: "factory/r_original/implement",
+              baseRef: "main",
+              baseCommit: "b".repeat(40),
+              commit: "a".repeat(40),
+            },
+          },
+        },
+        effects: {
+          pr: { status: "succeeded", effect: "github.open_pull_request", result: { number: 7 } },
+        },
+      } as unknown as RunView;
+      f.runs.r_original = original;
+      if (channel === "slack")
+        await f
+          .make(github)
+          .handler({
+            ...f.sender,
+            submitWorkItem: async () => ({
+              ok: true,
+              value: { runId: "r_original", workItemId: "w1", duplicate: false },
+            }),
+          })
+          .apply(initial, base);
+      const text = "Could we give that another go now, please?";
+      const follow: IntakeObservation | GitHubCommentObservation =
+        channel === "slack"
+          ? { ...f.event, fields: { ...f.event.fields, plain: true }, title: text }
+          : {
+              source: { id: "comments", provider: "github", auth: "poll" },
+              actor: { bot: false, identity: { kind: "github", login: "alex", id: 42 } },
+              target: { repo: "example/test", number: 7, kind: "pull_request" },
+              command: { kind: "reply", tagged: false, text },
+              deliveryId: "comments:102",
+              externalId: "example/test#7",
+              title: "Paper",
+              type: "github.issue_comment",
+              fields: channel === "inline" ? { root: 44, line: "src/a:8", hunk: "+ return 5" } : {},
+            };
+      const work = { ...f.work("comments:102"), workflow: "dev.issue-to-pr", body: text };
+      work.source.type = follow.type;
+      const handler = f.make(github).handler(f.sender);
+      const turn = await handler.prepare(follow, work);
+      if (!turn) throw Error("no follow-up");
+      expect(work.body).toContain("factory opened PR #7");
+      expect(work.body).toContain("2 changed files");
+      expect(work.body).toContain("independent review policy");
+      expect(turn.followUp?.target).toEqual({ id: "r_original", version: "b2" });
+      await handler.apply(turn, work);
+      const view = f.current();
+      view.artifacts = {
+        intent: { type: "meta/thread_action", hash: "sha256:abc", sizeBytes: 75 },
+      } as unknown as RunView["artifacts"];
+      await f.make(github).poll();
+      await f.make(github).poll();
+      expect(f.actions).toEqual(['r_original {"kind":"retry"}']);
+    } finally {
+      f.close();
+    }
+  });
+}

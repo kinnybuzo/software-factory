@@ -105,3 +105,5 @@ export {
 export { createGitLabEffectors } from "./gitlab.ts";
 export * from "./pm/index.ts";
 export * from "./sre/index.ts";
+
+export { type ThreadPull, threadPull, threadPulls } from "./thread-pulls.ts";

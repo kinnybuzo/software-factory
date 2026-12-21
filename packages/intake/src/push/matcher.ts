@@ -47,6 +47,8 @@ export type ThreadTurn = {
   mode: "ask" | "run" | "answer" | "guide";
   /** Exact inbound Slack message, distinct from the thread root. */
   messageTs?: string;
+  /** Bound before admission so replay cannot retarget a later run. */
+  followUp?: { workflow: string; target?: { id: string; version: string } };
   runId?: string;
   questionId?: string;
   workItemId?: string;

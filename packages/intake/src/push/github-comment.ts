@@ -80,7 +80,15 @@ export function githubCommentCommandParser(options: GitHubCommentOptions) {
         };
       case "retry":
       case "cancel":
-        return args ? { kind: "rejected", reason: "unexpected_arguments" } : { kind: command };
+        // Preserve the native shortcut while letting an addressed sentence go to triage.
+        if (!args) return { kind: command };
+        if (options.conversations && trigger.startsWith("@"))
+          return {
+            kind: "reply",
+            tagged: true,
+            text: redact(text.slice(trigger.length).trim()).slice(0, 4000),
+          };
+        return { kind: "rejected", reason: "unexpected_arguments" };
       default:
         if (options.conversations && (command === "ask" || trigger.startsWith("@"))) {
           const question = command === "ask" ? args : redact(text.slice(trigger.length).trim());

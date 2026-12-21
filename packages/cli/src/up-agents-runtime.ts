@@ -374,6 +374,16 @@ export async function startAgentsRuntime(
         stateDir: input.stateDir,
         now,
         workflow: threadWorkflow,
+        ...(plan && env.FACTORY_THREAD_ACTIONS === "1"
+          ? {
+              actions: {
+                directory,
+                sender: channelCoordinator,
+                webBaseUrl,
+                ...(reviews ? { collectReviews: reviews.pollRun } : {}),
+              },
+            }
+          : {}),
         noChangeReason: async (id) => {
           const last = (await runEvents(source, id)).findLast(
             (e) => e.type === "run.status_changed",
