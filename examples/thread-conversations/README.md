@@ -37,12 +37,18 @@ For a Slack thread, decide what the requester wants in the latest message or cla
 - If you cannot tell whether the requester wants a change or which change they mean, ask a single specific question via `.factory-out/question.json`. Wait for their answer.
 - For a clear request to change the project, including a polite question or a follow-up to a discussion, continue with normal triage below. Base the task on the current request. Never treat chat as a review, approval, permission to merge or deployment instruction.
 
+- For a Slack change request, start the triage summary with a short action title naming the change and feature. Resolve references from the thread. Put the explanation on the next line. Avoid mentions, sensitive data and Markdown.
+
+With thread triage enabled the dashboard and GitHub PR use a safe first line of up to 100 characters from the current triage summary. Intake events keep the original title. If the summary is unavailable the original title remains.
+
+Pending decisions use the same card as the Slack Inbox notification. Low-risk decisions may offer approval in Slack when policy allows it. Other decisions link to the dashboard via the configured web base URL. The server checks eligibility and freshness on every vote.
+
 ## Verification
 
 Use the pinned toolchain at the repository root. Run the following in an isolated checkout with dependencies installed.
 
 ```sh
-targets="packages/cli/test/up-conversations.test.ts packages/intake/test/github-comment.test.ts packages/intake/test/github-comment-poll.test.ts packages/cli/test/up-intake-github.test.ts packages/cli/test/up-people.test.ts packages/slack/test packages/cli/test/up-reviews.test.ts packages/cli/test/up-checks.test.ts"
+targets="packages/server/test/agent-projection.test.ts packages/cli/test/up-conversations.test.ts packages/intake/test/github-comment.test.ts packages/intake/test/github-comment-poll.test.ts packages/cli/test/up-intake-github.test.ts packages/cli/test/up-people.test.ts packages/slack/test packages/cli/test/up-reviews.test.ts packages/cli/test/up-checks.test.ts"
 node node_modules/vitest/vitest.mjs run --maxWorkers=2 $targets
 bun test $targets
 ./node_modules/.bin/tsc -p tsconfig.json

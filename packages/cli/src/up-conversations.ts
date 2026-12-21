@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { createSecretGuard } from "@agentrail/agent-stage";
 import type { GitHubClient } from "@agentrail/github";
 import { redact } from "@agentrail/github";
 import type {
@@ -27,6 +28,27 @@ import {
 } from "@agentrail/workflow";
 import { privateState } from "./up-people-state.ts";
 import { type SlackProgress, syncSlackProgress } from "./up-slack-progress.ts";
+
+/** Read a Slack subject only from a bounded, visible triage artifact. */
+export function slackTriageTitle(content: Uint8Array): string | undefined {
+  if (content.byteLength > 32768) return;
+  let summary: unknown;
+  try {
+    summary = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(content))?.summary;
+  } catch {
+    return;
+  }
+  if (typeof summary !== "string") return;
+  const title = summary.split(/\r?\n/, 1)[0]?.trim();
+  if (
+    !title ||
+    title.length > 100 ||
+    /[<>@\p{Cc}\p{Cf}]/u.test(title) ||
+    createSecretGuard().redact(title) !== title
+  )
+    return;
+  return title;
+}
 
 type Target =
   | { kind: "slack"; team: string; channel: string; root: string }
@@ -60,6 +82,7 @@ type Options = {
     triage?: boolean;
     webBaseUrl: string;
     approvals: ApprovalLookup;
+    subject?: (run: string) => Promise<string | undefined>;
   };
   runs: Pick<WorkflowEngine, "view" | "active">;
   blobs: Pick<BlobStore, "get">;
@@ -588,7 +611,7 @@ export function conversations(o: Options) {
             const body = hidden
               ? { text: "Restricted approval", blocks: [] }
               : decidedCard(
-                  v.workItem.title,
+                  (await o.slack.subject?.(v.runId)) ?? v.workItem.title,
                   { status: v.approvals[id]?.status },
                   runUrl(o.slack.webBaseUrl, v.runId),
                 );

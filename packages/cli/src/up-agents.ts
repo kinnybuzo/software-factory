@@ -99,6 +99,7 @@ import { startAgentsRuntime } from "./up-agents-runtime.ts";
 import type { AgentsInput, AgentsStarted } from "./up-agents-types.ts";
 import { wireContext, workItemContextSeeds } from "./up-context.ts";
 import { wireContextPrompt, wireCoordinatorCredentials } from "./up-context-prompt.ts";
+import { slackTriageTitle } from "./up-conversations.ts";
 import { laneExecutor } from "./up-executor.ts";
 import { factoryMcpGitAccess } from "./up-factory-mcp.ts";
 import { coordinatorFilteredDomain } from "./up-filtered.ts";
@@ -203,6 +204,13 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   const blobs = directoryBlobStore(
     join(input.stateDir, existsSync(join(input.stateDir, "replica.sqlite")) ? "blobs" : "evidence"),
   );
+  let triageTitle: ((runId: string) => Promise<string | undefined>) | undefined;
+  if (env.FACTORY_SLACK_THREAD_TRIAGE === "1" && env.FACTORY_THREAD_WORKFLOW) {
+    triageTitle = source.useTriageTitles?.(async (hash) => {
+      const blob = await blobs.get(hash);
+      return blob ? slackTriageTitle(blob.content) : undefined;
+    });
+  }
   const gitAuth = connection && (rt.gitAuth ?? gitAuthFor(connection.tokenProvider, web));
 
   // 5. The proxies. factory-net first: without it no agent can clone.
@@ -294,6 +302,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   const wiredEffectors = local
     ? wireLocalEffectors(local)
     : wireAgentEffectors({
+        ...(triageTitle && { triageTitle }),
         stateDir: input.stateDir,
         rt,
         github,

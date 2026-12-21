@@ -9,7 +9,12 @@ import { parseGitHubCommentCommand } from "@agentrail/intake";
 import { type ApprovalLookup, approvalCard, type SlackWebApi, threadEvent } from "@agentrail/slack";
 import type { RunView, WorkItemRequest } from "@agentrail/workflow";
 import { describe, expect, it } from "vitest";
-import { boundedContext, conversations, selectTurn } from "../src/up-conversations.ts";
+import {
+  boundedContext,
+  conversations,
+  selectTurn,
+  slackTriageTitle,
+} from "../src/up-conversations.ts";
 
 const dashboard = "https://factory.example";
 const postTs = "1700000099.000101";
@@ -27,6 +32,27 @@ const opts = {
   bound: (team: string, c: string, r: string) => team === "T01" && c === "C102" && r === root,
 };
 describe("opt-in conversations", () => {
+  it("uses only a short Slack subject and rejects unusable or unsafe summaries", () => {
+    const title = (summary: unknown) =>
+      slackTriageTitle(new TextEncoder().encode(JSON.stringify({ summary })));
+    expect(title("Validate batches before checkout\r\nDetails for the planner.")).toBe(
+      "Validate batches before checkout",
+    );
+    for (const value of [
+      null,
+      42,
+      " ",
+      "\nBody",
+      "x".repeat(101),
+      "@channel",
+      "<@U1>",
+      "a\u202eb",
+      `Title\n${"x".repeat(32768)}`,
+    ])
+      expect(title(value)).toBeUndefined();
+    expect(slackTriageTitle(new Uint8Array([255]))).toBeUndefined();
+  });
+
   it("binds Slack history to workspace/channel/root and drops ambient traffic", () => {
     expect(threadEvent(msg, "T01", opts)).toEqual({ ts: msg.ts, root, plain: true });
     for (const patch of [

@@ -395,6 +395,7 @@ export async function startAgentsRuntime(
                 bot: botUser,
                 webBaseUrl,
                 approvals: approvalLookup(source),
+                subject: async (run) => (await source.getRun(run))?.run.workItem.title,
                 triage: env.FACTORY_SLACK_THREAD_TRIAGE === "1",
                 team: integrations.slack.team,
                 web: slackWebApi({ ...integrations.slack, fetch: transport }),

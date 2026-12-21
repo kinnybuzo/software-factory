@@ -53,6 +53,7 @@ export function wireAgentEffectors(input: {
   repoOwner: string;
   bot: BotIdentity;
   source: CoreSource;
+  triageTitle?: (runId: string) => Promise<string | undefined>;
   now: () => number;
   warn: (message: string) => void;
   changes: ReturnType<typeof gitChangeSource>;
@@ -91,6 +92,23 @@ export function wireAgentEffectors(input: {
           error: { code: "unknown_effector", message: shape.name },
           retryable: false,
         };
+      // Render the same subject as the dashboard while preserving the original work item,
+      // idempotency key and all approval bindings.
+      if (
+        shape.name === "github.open_pull_request" &&
+        input.triageTitle &&
+        request.workItem.source.type.startsWith("slack.")
+      ) {
+        const read = input.triageTitle;
+        const title = await source
+          .sync()
+          .then(() => read(request.runId))
+          .catch(() => {
+            warn("Triage title unavailable. Using the recorded work item title.");
+            return undefined;
+          });
+        if (title) request = { ...request, workItem: { ...request.workItem, title } };
+      }
       const result = await effector.apply(request, signal);
       // The 1a check run attaches to the PR once it exists.
       if (shape.name === "github.open_pull_request" && result.ok) {

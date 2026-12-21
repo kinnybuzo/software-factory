@@ -1468,6 +1468,26 @@ export function createProjection(options: ProjectionOptions, saved?: ProjectionS
     /** The id of the last event, if any. */
     head: (): EventId | undefined => head,
     hasRun: (id: string) => runs.has(id),
+    /** Only the current, visible, unexpired triage artifact may supply a display title. */
+    triageHash(id: string) {
+      const run = runs.get(id);
+      if (!run || restrictedRuns.has(id) || restrictedWorkItems.has(run.workItemId)) return;
+      const source = run.summary.workItem.sourceType;
+      if (source !== "slack.app_mention" && source !== "slack.command") return;
+      const m = [...run.manifests.values()].findLast(
+        (a) => a.type === "factory/triage" && !run.produced.get(a.hash)?.supersededBy,
+      );
+      if (
+        m?.sensitivity !== "normal" ||
+        m.sizeBytes > 32768 ||
+        restricted.has(m.hash) ||
+        tombstones.has(m.hash) ||
+        !blobReferences.has(m.hash)
+      )
+        return;
+      if (classifiedContent().read(m.hash, { restricted: false, now: now() }).state === "live")
+        return m.hash;
+    },
     approvalConfigDigest(id: string) {
       const run = runs.get(id);
       if (run?.approvals.size && run.configDigest !== DEMO_CONFIG_DIGEST) return run.configDigest;
