@@ -728,3 +728,28 @@ it("uses one Socket Mode connection for mentions, slash commands and card taps",
     await socket.close();
   }
 }, 60_000);
+
+it("uses the current Slack triage subject in an approval DM without rewriting intake", async () => {
+  const { opts, t, posts, source } = await fixture();
+  if (!opts.slack) throw Error("Missing Slack fixture");
+  opts.slack.threads = { bot: "U100", bound: () => false };
+  const title = "Check the batch total";
+  const people = await wirePeople(opts);
+  await people.poll();
+  const id = await t.submit({
+    workflow: "people",
+    requester: author,
+    source: { type: "slack.app_mention", externalId: "Ev100", deliveryId: "slack:Ev100" },
+    title: "Can you do that?",
+  });
+  await t.drain();
+  await source.sync();
+  const inbox = source.inbox.bind(source);
+  source.inbox = async () => (await inbox()).map((item) => ({ ...item, title }));
+  await people.poll();
+  await people.stop();
+  const dm = posts.find((p) => p.url.pathname.endsWith("chat.postMessage"));
+  expect(String(dm?.request.body)).toContain(title);
+  expect(String(dm?.request.body)).toContain("factory.approve");
+  expect((await t.view(id)).workItem.title).toBe("Can you do that?");
+});
