@@ -19,6 +19,7 @@ import {
 } from "@agentrail/notify";
 import type { PolicyBook, ReadModelSource } from "@agentrail/server";
 import {
+  type ApprovalLookup,
   createSlackApp,
   createSocketModeClient,
   runUrl,
@@ -68,6 +69,17 @@ export type PeopleOptions = {
   monotonic?: () => number;
   onWarning: (message: string) => void;
 };
+
+/** Interactions, DMs and thread cards must all use the same live Inbox projection. */
+export function approvalLookup(source: PeopleOptions["source"]): ApprovalLookup {
+  return async (run, id) => {
+    await source.sync?.();
+    return (await source.inbox()).find(
+      (i): i is ApprovalInboxItem =>
+        i.kind === "approval" && i.run.id === run && i.approval.approvalId === id,
+    );
+  };
+}
 
 /** Construct after coordinator admission. Start once listeners are ready and await stop before releasing the store. */
 export async function wirePeople(options: PeopleOptions) {
@@ -129,14 +141,7 @@ export async function wirePeople(options: PeopleOptions) {
       web,
       webBaseUrl: options.webBaseUrl,
       onError: options.onWarning,
-      async approvals(run, id) {
-        await source.sync?.();
-        const items = await source.inbox();
-        return items.find(
-          (i): i is ApprovalInboxItem =>
-            i.kind === "approval" && i.run.id === run && i.approval.approvalId === id,
-        );
-      },
+      approvals: approvalLookup(source),
       async outcomes(run, id) {
         await source.sync?.();
         return (await source.getRun(run))?.approvals?.find((a) => a.approvalId === id);

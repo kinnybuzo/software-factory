@@ -8,7 +8,14 @@ import type {
   ThreadHandler,
   ThreadTurn,
 } from "@agentrail/intake";
-import type { SlackWebApi } from "@agentrail/slack";
+import {
+  type ApprovalLookup,
+  approvalCard,
+  type Card,
+  decidedCard,
+  runUrl,
+  type SlackWebApi,
+} from "@agentrail/slack";
 import {
   type BlobStore,
   type Coordinator,
@@ -37,6 +44,7 @@ type Entry = {
   failures?: number;
   exhausted?: boolean;
   progress?: SlackProgress;
+  card?: { id: string; ts: string; votes: number };
 };
 type Options = {
   stateDir: string;
@@ -45,7 +53,14 @@ type Options = {
   web: string;
   github: GitHubClient;
   login: string;
-  slack?: { web: SlackWebApi; bot: string; team: string; triage?: boolean };
+  slack?: {
+    web: SlackWebApi;
+    bot: string;
+    team: string;
+    triage?: boolean;
+    webBaseUrl: string;
+    approvals: ApprovalLookup;
+  };
   runs: Pick<WorkflowEngine, "view" | "active">;
   blobs: Pick<BlobStore, "get">;
   restricted: (run: string) => Promise<boolean>;
@@ -160,11 +175,16 @@ export function conversations(o: Options) {
     event: IntakeObservation,
     work: WorkItemRequest,
   ): ReturnType<ThreadHandler["prepare"]> {
+    // Preserve native commands (including issue text, dedupe keys and workflow).
+    // Only conversational replies depend on history or an existing thread.
+    if (
+      event.type === "github.issue_comment" &&
+      (event as GitHubCommentObservation).command.kind !== "reply"
+    )
+      return;
+    if (event.type !== "github.issue_comment" && event.type !== "slack.app_mention") return;
     const identity = event.actor?.identity;
-    if (!identity || event.actor?.bot || work.requester.kind !== "user" || !work.repo)
-      return event.type === "github.issue_comment" || event.type === "slack.app_mention"
-        ? false
-        : undefined;
+    if (!identity || event.actor?.bot || work.requester.kind !== "user" || !work.repo) return false;
     let target: Target,
       explicit = false,
       run = false,
@@ -194,16 +214,15 @@ export function conversations(o: Options) {
     ) {
       const ghEvent = event as GitHubCommentObservation;
       const command = ghEvent.command;
-      if (command.kind !== "reply" && command.kind !== "run") return;
+      if (command.kind !== "reply") return;
       target = {
         kind: "github",
         repo: ghEvent.target.repo,
         subject: ghEvent.target.number,
         ...(typeof event.fields.root === "number" ? { line: event.fields.root } : {}),
       };
-      run = command.kind === "run";
-      explicit = run || (command.kind === "reply" && command.tagged);
-      text = clean(work.body ?? work.title).slice(0, run ? 16000 : 4000);
+      explicit = command.tagged;
+      text = clean(work.body ?? work.title).slice(0, 4000);
     } else return;
     if (!text) return false;
     const address = JSON.stringify(target);
@@ -373,6 +392,12 @@ export function conversations(o: Options) {
   async function publish(v: RunView, e: Entry, key: string) {
     const t = JSON.parse(e.address) as Target;
     const pr = pullNumberOf(v);
+    const approval =
+      v.status === "awaiting_approval" && v.current.kind === "approval"
+        ? v.current.approvalId
+        : undefined;
+    let card: Card | undefined;
+    let votes = 0;
     let msg: string | undefined;
     let phase: string = v.status;
     // The existing GitHub issue outbox already delivers coding questions and terminal failures.
@@ -391,6 +416,16 @@ export function conversations(o: Options) {
     if (v.current.kind === "question") {
       msg = v.current.question;
       phase = `ask:${v.current.questionId}`;
+    } else if (v.status === "awaiting_approval" && t.kind === "slack") {
+      // Wait for the exact approval to appear in the Inbox. Never guess risk, policy or bindings.
+      if (!approval || !o.slack || t.team !== o.slack.team) return;
+      votes = v.approvals[approval]?.decisions.length ?? 0;
+      if (e.card?.id === approval && e.card.votes === votes) return;
+      const item = await o.slack.approvals(v.runId, approval);
+      if (!item) return;
+      card = approvalCard(item, { webBaseUrl: o.slack.webBaseUrl });
+      msg = card.text;
+      phase = `approval:${approval}:${votes}`;
     } else if (v.status === "awaiting_approval") {
       msg = pr
         ? "The change is ready for independent review."
@@ -445,7 +480,7 @@ export function conversations(o: Options) {
       msg = "I opened a draft for review.";
     }
     if (!msg) return;
-    if (pr && v.workItem.repo) msg += `\n${o.web}/${v.workItem.repo}/pull/${pr}`;
+    if (!card && pr && v.workItem.repo) msg += `\n${o.web}/${v.workItem.repo}/pull/${pr}`;
     const marker = fingerprint(`${key}:${phase}:${String(pr ?? 0)}`);
     if (e.done || e.delivered === marker) return;
     const safe = clean(msg).replace(/@/g, "@\u200b");
@@ -467,23 +502,37 @@ export function conversations(o: Options) {
       const client = o.slack?.web;
       if (!client || t.team !== o.slack?.team)
         throw Error("Slack thread configuration unavailable");
+      // On upgrade, replace the bot's own text notice in place if this approval still waits.
+      const legacy =
+        card && e.delivered === fingerprint(`${key}:awaiting_approval:${String(pr ?? 0)}`);
+      let ts = card ? e.card?.ts : undefined;
       let sent = false;
-      if (retry) {
+      if ((retry || legacy) && !ts) {
         const prev = await client.thread?.(t.channel, t.root);
         if (!prev?.ok) throw Error("Cannot reconcile thread post");
-        sent = prev.value.some((m) => m.user === o.slack?.bot && m.key === marker);
+        const own = prev.value.filter((m) => m.user === o.slack?.bot);
+        ts = own.find((m) => m.key === marker)?.ts;
+        sent = !!ts;
+        if (!ts && legacy) ts = own.find((m) => m.key === e.delivered)?.ts;
       }
-      if (!sent) {
+      if (!sent && ts && card) {
+        const r = await client.update({ channel: t.channel, ts, ...card });
+        if (!r.ok && r.error !== "message_not_found") throw Error(`Slack card update: ${r.error}`);
+        if (!r.ok) ts = undefined;
+      }
+      if (!ts) {
         const r = await client.postMessage({
           channel: t.channel,
           thread_ts: t.root,
           deliveryKey: marker,
-          text,
+          ...(card ?? { text }),
           unfurl_links: false,
           unfurl_media: false,
         });
         if (!r.ok) throw Error(`Slack thread post: ${r.error}`);
+        ts = r.value.ts;
       }
+      if (card && approval) e.card = { id: approval, ts, votes };
     } else {
       const path = `${t.repo + (t.line ? "/pulls/" : "/issues/") + t.subject}/comments`;
       const tag = `<!-- factory-thread:${marker} -->`;
@@ -528,6 +577,28 @@ export function conversations(o: Options) {
         const v = await o.runs.view(e.run);
         if (!v || v.workItem.requester.id !== e.owner) throw Error("Thread run unavailable");
         const hidden = await o.restricted(v.runId);
+        if (e.card && target.kind === "slack" && target.team === o.slack?.team) {
+          const { id, ts } = e.card;
+          if (
+            hidden ||
+            v.status !== "awaiting_approval" ||
+            v.current.kind !== "approval" ||
+            v.current.approvalId !== id
+          ) {
+            const body = hidden
+              ? { text: "Restricted approval", blocks: [] }
+              : decidedCard(
+                  v.workItem.title,
+                  { status: v.approvals[id]?.status },
+                  runUrl(o.slack.webBaseUrl, v.runId),
+                );
+            const result = await o.slack.web.update({ channel: target.channel, ts, ...body });
+            if (!result.ok && result.error !== "message_not_found")
+              throw Error(`Slack card closure: ${result.error}`);
+            delete e.card;
+            save();
+          }
+        }
         if (hidden) e.done = true;
         if (!hidden && !settled) await publish(v, e, key);
         if (e.progress && target.kind === "slack" && target.team === o.slack?.team) {

@@ -258,14 +258,16 @@ const CLOSED: Partial<Record<ApprovalStatus, string>> = {
  */
 export function decidedCard(
   title: string,
-  closure: { voted: { slackUser: string }; status?: ApprovalStatus | undefined },
+  closure: { voted?: { slackUser: string }; status?: ApprovalStatus | undefined },
   url: string,
 ): Card {
   const { voted, status } = closure;
   const name = escapeMrkdwn(clip(title, 140));
   const outcome = status === undefined ? undefined : CLOSED[status];
-  const [text, note] =
-    status === "satisfied"
+  // A decision on the web, GitHub or a different card has no Slack voter to attribute here.
+  const [text, note] = !voted
+    ? [status === "satisfied" ? "Approved" : (outcome ?? "No longer waiting"), undefined]
+    : status === "satisfied"
       ? [`Approved by <@${voted.slackUser}>`, undefined]
       : outcome !== undefined
         ? [outcome, `<@${voted.slackUser}>'s vote was recorded before it closed.`]

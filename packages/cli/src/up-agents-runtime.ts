@@ -39,7 +39,7 @@ import type { wireLocalEffectors } from "./up-local-agents.ts";
 import { LOCAL_REPO } from "./up-local-git.ts";
 import type { wireMcp } from "./up-mcp.ts";
 import type { ModelProxy } from "./up-model-proxy.ts";
-import { wirePeople } from "./up-people.ts";
+import { approvalLookup, wirePeople } from "./up-people.ts";
 import type { wirePolicy } from "./up-policy.ts";
 import { createReviewBridge } from "./up-reviews.ts";
 import {
@@ -393,6 +393,8 @@ export async function startAgentsRuntime(
           ? {
               slack: {
                 bot: botUser,
+                webBaseUrl,
+                approvals: approvalLookup(source),
                 triage: env.FACTORY_SLACK_THREAD_TRIAGE === "1",
                 team: integrations.slack.team,
                 web: slackWebApi({ ...integrations.slack, fetch: transport }),

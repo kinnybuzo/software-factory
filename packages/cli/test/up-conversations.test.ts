@@ -1,14 +1,18 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { ApprovalInboxItem } from "@agentrail/contracts";
 import { createGitHubClient } from "@agentrail/github";
 import type { GitHubCommentObservation, IntakeObservation } from "@agentrail/intake";
 import { parseGitHubCommentCommand } from "@agentrail/intake";
-import { type SlackWebApi, threadEvent } from "@agentrail/slack";
+import { type ApprovalLookup, approvalCard, type SlackWebApi, threadEvent } from "@agentrail/slack";
 import type { RunView, WorkItemRequest } from "@agentrail/workflow";
 import { describe, expect, it } from "vitest";
 import { boundedContext, conversations, selectTurn } from "../src/up-conversations.ts";
 
+const dashboard = "https://factory.example";
+const postTs = "1700000099.000101";
 const root = "1700000000.000100";
 const msg = {
   ts: "1700000010.000101",
@@ -41,6 +45,9 @@ describe("opt-in conversations", () => {
   it("deduplicates mention plus message events", () => {
     const mention = { ...msg, type: "app_mention", text: "<@U100> hello" };
     expect(threadEvent(mention, "T01", opts)?.plain).toBe(false);
+    for (const subtype of ["file_share", "thread_broadcast"]) {
+      expect(threadEvent({ ...mention, subtype }, "T01", opts)?.plain).toBe(false);
+    }
     expect(threadEvent({ ...mention, type: "message" }, "T01", opts)).toBeUndefined();
   });
   it("retains root and recent turns within a bound", () => {
@@ -75,9 +82,11 @@ function fixture(options?: {
   warn?: (message: string) => void;
   triage?: boolean;
   feedback?: Partial<SlackWebApi>;
+  approvals?: ApprovalLookup;
   answer?: string;
 }) {
   const stateDir = mkdtempSync(join(tmpdir(), "sf-threads-"));
+  const posts: Parameters<SlackWebApi["postMessage"]>[0][] = [];
   const emitted: string[] = [];
   const actions: string[] = [];
   const runs: Record<string, RunView> = {};
@@ -119,8 +128,9 @@ function fixture(options?: {
         team: "T01",
         triage: options?.triage ?? false,
         bot: "U100",
+        webBaseUrl: dashboard,
+        approvals: options?.approvals ?? (async () => undefined),
         web: {
-          ...options?.feedback,
           thread: async () => ({
             ok: true,
             value: [
@@ -129,9 +139,11 @@ function fixture(options?: {
             ],
           }),
           postMessage: async (m: { text: string; thread_ts?: string }) => {
+            posts.push(m as Parameters<SlackWebApi["postMessage"]>[0]);
             emitted.push(`${m.thread_ts} ${m.text}`);
-            return { ok: true, value: { channel: "C102", ts: root } };
+            return { ok: true, value: { channel: "C102", ts: postTs } };
           },
+          ...options?.feedback,
         } as unknown as NonNullable<Parameters<typeof conversations>[0]["slack"]>["web"],
       },
       restricted: async () => blocked,
@@ -163,6 +175,8 @@ function fixture(options?: {
     work,
     event,
     emitted,
+    stateDir,
+    posts,
     actions,
     runs,
     current() {
@@ -438,7 +452,9 @@ it("preserves opt-in boundaries and the explicit run shortcut", async () => {
 it("tracks the exact message across restart, updates the root status and clears on completion", async () => {
   const calls: string[] = [];
   const f = fixture({
+    approvals: async () => approval("a1", "medium"),
     feedback: {
+      update: async () => ({ ok: true, value: undefined }),
       reaction: async (m, name, on) => {
         calls.push(`${m.ts} ${on ? "+" : "-"}${name}`);
         return { ok: true, value: undefined };
@@ -476,7 +492,11 @@ it("tracks the exact message across restart, updates the root status and clears 
     Object.assign(f.current(), { status: "verifying", current: { kind: "gates" } });
     await restarted.poll();
     expect(calls).toContain(`${root} is checking the change`);
-    Object.assign(f.current(), { status: "awaiting_approval", current: { kind: "approval" } });
+    Object.assign(f.current(), {
+      status: "awaiting_approval",
+      current: { kind: "approval", approvalId: "a1" },
+      approvals: { a1: { decisions: [], status: "open" } },
+    });
     await restarted.poll();
     expect(calls).toContain(`${msg.ts} -eyes`);
     expect(calls).toContain(`${msg.ts} +raising_hand`);
@@ -556,6 +576,236 @@ it("removes the working indicator when a turn fails", async () => {
     await c.poll();
     for (const value of ["+eyes", "-eyes", "+x", ""]) expect(calls).toContain(value);
     expect(f.emitted).toHaveLength(1);
+  } finally {
+    f.close();
+  }
+});
+function approval(id: string, riskTier: "low" | "medium" | "high"): ApprovalInboxItem {
+  return {
+    id: "item",
+    kind: "approval",
+    title: "Review shipping rules",
+    why: "Review the exact artifact",
+    workflow: { name: "dev.issue-to-pr", version: 2 },
+    run: { id: "r1", status: "awaiting_approval" },
+    workItem: { id: "w1", title: "Shipping rules" },
+    riskTier,
+    owner: { kind: "user", id: "person" },
+    mine: false,
+    since: "2026-12-20T00:00:00Z",
+    stages: [],
+    actions: [],
+    approval: {
+      approvalId: id,
+      policy: "review",
+      approving: [{ name: "change", hash: `sha256:${"c".repeat(64)}`, type: "git_change" }],
+      friction: { reason: false, viewArtifact: false, channels: [] },
+      quorum: { received: 0, required: 1 },
+    },
+  } as ApprovalInboxItem;
+}
+async function requestApproval(f: ReturnType<typeof fixture>, id = "a1") {
+  const handler = f.make().handler(f.sender);
+  const work = f.work("slack:approval");
+  const turn = await handler.prepare(f.event, work);
+  if (!turn) throw Error("turn");
+  await handler.apply(turn, work);
+  const v = f.current();
+  Object.assign(v, {
+    status: "awaiting_approval",
+    current: { kind: "approval", stage: { id: "plan_review" }, approvalId: id },
+    approvals: { [id]: { status: "open", decisions: [] } },
+  });
+  return v;
+}
+
+describe("native approval cards in the originating thread", () => {
+  for (const tier of ["low", "medium", "high"] as const) {
+    it(`posts the native ${tier} card once and refreshes it after a web decision`, async () => {
+      const item = approval("a1", tier);
+      const updates: Parameters<SlackWebApi["update"]>[0][] = [];
+      const f = fixture({
+        approvals: async (run, id) => (run === "r1" && id === "a1" ? item : undefined),
+        feedback: {
+          update: async (m) => {
+            updates.push(m);
+            return { ok: true, value: undefined };
+          },
+        },
+      });
+      try {
+        const v = await requestApproval(f);
+        await f.make().poll();
+        await f.make().poll();
+        expect(f.posts).toHaveLength(1);
+        expect(f.posts[0]).toMatchObject({
+          channel: "C102",
+          thread_ts: root,
+          ...approvalCard(item, { webBaseUrl: dashboard }),
+        });
+        expect(JSON.stringify(f.posts[0]?.blocks)).toContain("Open in the factory");
+        expect(JSON.stringify(f.posts[0]?.blocks).includes("factory.approve")).toBe(tier === "low");
+        Object.assign(v, {
+          status: "running",
+          current: { kind: "agent", stage: { id: "implement" } },
+          approvals: { a1: { status: "satisfied" } },
+        });
+        await f.make().poll();
+        await f.make().poll();
+        expect(updates).toHaveLength(1);
+        expect(updates[0]).toMatchObject({
+          channel: "C102",
+          ts: postTs,
+          text: expect.stringContaining("Approved:"),
+        });
+        expect(JSON.stringify(updates)).not.toContain("factory.approve");
+        expect(JSON.stringify(updates)).not.toContain("Approved by");
+        expect(f.actions).toEqual([]);
+      } finally {
+        f.close();
+      }
+    });
+  }
+
+  it("waits for the Inbox, updates quorum in place and removes controls when restricted", async () => {
+    let current: ApprovalInboxItem | undefined;
+    const updates: Parameters<SlackWebApi["update"]>[0][] = [];
+    const f = fixture({
+      approvals: async () => current,
+      feedback: {
+        update: async (m) => {
+          updates.push(m);
+          return { ok: true, value: undefined };
+        },
+      },
+    });
+    try {
+      const v = await requestApproval(f);
+      const chat = f.make();
+      await chat.poll();
+      expect(f.posts).toHaveLength(0);
+      current = approval("a1", "low");
+      current.approval.quorum.required = 2;
+      await chat.poll();
+      current.approval.quorum.received = 1;
+      Object.assign(v, { approvals: { a1: { status: "open", decisions: [{}] } } });
+      await chat.poll();
+      expect(updates[0]).toMatchObject({
+        ts: postTs,
+        ...approvalCard(current, { webBaseUrl: dashboard }),
+      });
+      f.restrict();
+      await chat.poll();
+      expect(updates[1]).toMatchObject({ ts: postTs, blocks: [], text: "Restricted approval" });
+      expect(f.posts).toHaveLength(1);
+    } finally {
+      f.close();
+    }
+  });
+
+  it("reconciles a lost post response after restart without sending another card", async () => {
+    let key: string | undefined;
+    const f = fixture({
+      approvals: async () => approval("a1", "medium"),
+      warn: () => {},
+      feedback: {
+        postMessage: async (m) => {
+          if (key) throw Error("duplicate");
+          key = m.deliveryKey;
+          return { ok: false, error: "network" };
+        },
+        thread: async () => ({
+          ok: true,
+          value: key ? [{ ts: postTs, user: "U100", text: "card", bot: true, key }] : [],
+        }),
+      },
+      now: (() => {
+        let tick = 1700000400000;
+        return () => {
+          tick += 5000;
+          return tick;
+        };
+      })(),
+    });
+    try {
+      await requestApproval(f);
+      await f.make().poll();
+      expect(key).toBeTruthy();
+      await f.make().poll();
+      const saved = JSON.parse(readFileSync(join(f.stateDir, "conversations.json"), "utf8"))[
+        "slack:approval"
+      ];
+      expect(saved.card.ts).toBe(postTs);
+      expect(saved.pending).toBeUndefined();
+    } finally {
+      f.close();
+    }
+  });
+
+  it("upgrades only the bot's own matching pending notice", async () => {
+    const marker = createHash("sha256").update("slack:approval:awaiting_approval:0").digest("hex");
+    const updates: string[] = [];
+    const f = fixture({
+      approvals: async () => approval("a1", "medium"),
+      feedback: {
+        thread: async () => ({
+          ok: true,
+          value: [
+            { ts: root, user: "U999", text: "other", bot: true, key: marker },
+            { ts: msg.ts, user: "U100", text: "other turn", bot: true, key: "different" },
+            { ts: postTs, user: "U100", text: "legacy", bot: true, key: marker },
+          ],
+        }),
+        update: async (m) => {
+          updates.push(m.ts);
+          return { ok: true, value: undefined };
+        },
+      },
+    });
+    try {
+      await requestApproval(f);
+      const path = join(f.stateDir, "conversations.json");
+      const state = JSON.parse(readFileSync(path, "utf8"));
+      state["slack:approval"].delivered = marker;
+      writeFileSync(path, JSON.stringify(state));
+      await f.make().poll();
+      await f.make().poll();
+      expect(f.posts).toHaveLength(0);
+      expect(updates).toEqual([postTs]);
+    } finally {
+      f.close();
+    }
+  });
+});
+
+it("leaves GitHub run instructions, native actions and Slack slash commands on the original path", async () => {
+  const f = fixture({ triage: true });
+  try {
+    const h = f.make().handler(f.sender);
+    const w = {
+      ...f.work("native"),
+      workflow: "dev.issue-to-pr",
+      body: `Full issue body\n${"a".repeat(18000)}`,
+    };
+    const original = structuredClone(w);
+    for (const word of ["start", "run", "guide use cents", "interrupt fix it", "retry", "cancel"]) {
+      const command = parseGitHubCommentCommand(`/factory ${word}`, { conversations: true });
+      const e: GitHubCommentObservation = {
+        source: { id: "comments", provider: "github", auth: "poll" },
+        actor: { bot: false, identity: { kind: "github", login: "alex", id: 42 } },
+        target: { repo: "example/test", number: 1, kind: "issue" },
+        command,
+        deliveryId: "comments:44",
+        externalId: "example/test#1",
+        type: "github.issue_comment",
+        title: "Native task",
+        fields: {},
+      };
+      expect(await h.prepare(e, w)).toBeUndefined();
+    }
+    expect(await h.prepare({ ...f.event, type: "slack.command" }, w)).toBeUndefined();
+    expect(w).toEqual(original);
+    expect(f.emitted).toEqual([]);
   } finally {
     f.close();
   }

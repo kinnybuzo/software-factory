@@ -212,7 +212,7 @@ export function threadEvent(
     !body ||
     event.bot_id ||
     event.app_id ||
-    event.subtype ||
+    (event.subtype && event.subtype !== "file_share" && event.subtype !== "thread_broadcast") ||
     event.edited ||
     !text(event.user) ||
     event.user === options.bot
