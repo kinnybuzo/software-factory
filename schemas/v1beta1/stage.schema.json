@@ -177,7 +177,7 @@
       "type": "object",
       "properties": {
         "agent": {
-          "description": "The agent, `.factory/agents/<agent>.md` (agent.schema.json). Omitted: the agent named after the stage id. The stage's own harness, model, permissions and limits override the agent's.",
+          "description": "The agent, `.factory/agents/<agent>.md` (agent.schema.json). Omitted: the agent named after the stage id. The stage's own harness, model, effort, permissions and limits override the agent's.",
           "$ref": "common.schema.json#/$defs/Name"
         },
         "profile": {
@@ -210,6 +210,9 @@
         },
         "model": {
           "$ref": "common.schema.json#/$defs/ModelSelector"
+        },
+        "effort": {
+          "$ref": "common.schema.json#/$defs/ReasoningEffort"
         },
         "router": {
           "$ref": "common.schema.json#/$defs/RouterRef"

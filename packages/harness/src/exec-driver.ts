@@ -88,6 +88,12 @@ export function createExecDriver(options: ExecDriverOptions): HarnessDriver {
     if (!spec.runId || !spec.stageId) {
       return harnessError("invalid_spec", "spec.runId and spec.stageId are required");
     }
+    if (spec.effort !== undefined && !protocol.efforts?.includes(spec.effort)) {
+      return harnessError(
+        "invalid_spec",
+        `Reasoning effort ${JSON.stringify(spec.effort)} is unsupported by harness ${protocol.harness}`,
+      );
+    }
     if (protocol.requiresIsolatedHome && !spec.isolation?.configDir?.startsWith("/"))
       return harnessError("invalid_spec", "An absolute run-owned configDir is required");
     const checkEnv = guard?.checkEnv ?? findRawCredentials;

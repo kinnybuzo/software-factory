@@ -1,23 +1,27 @@
 import type { AgentStage, RouterDecisionView } from "@agentrail/contracts";
 import { evalCondition, isTemplate, NO_CHANGE, renderTemplate } from "../cel.ts";
 import type { CompiledWorkflow } from "../compile.ts";
+import { FALLBACK_HARNESS } from "../floors.ts";
 import { resolveModelRouterSync } from "../router.ts";
 import type { RunView } from "../state.ts";
 import type { DomainDeps } from "./commands.ts";
 import { runScope } from "./context.ts";
 
-function pickModelOrRouter(
+/** The model or router the stage names, and the harness a router target can inherit. */
+export function agentModelSelection(
   stage: AgentStage,
-  agentMeta: { model?: string; router?: string } | undefined,
-  wf: { model?: string; router?: string },
-  fd: { model?: string; router?: string },
-): { model?: string; router?: string } {
-  for (const layer of [stage, agentMeta, wf, fd]) {
+  config: CompiledWorkflow,
+): { harness: string; model?: string; router?: string } {
+  const meta = config.agents[stage.agent ?? stage.id]?.meta;
+  const wf = config.definition.spec.defaults;
+  const fd = config.factoryDefaults;
+  const harness = stage.harness ?? meta?.harness ?? wf?.harness ?? fd.harness ?? FALLBACK_HARNESS;
+  for (const layer of [stage, meta, wf, fd]) {
     if (!layer) continue;
-    if (layer.model !== undefined) return { model: layer.model };
-    if (layer.router !== undefined) return { router: layer.router };
+    if (layer.model !== undefined) return { harness, model: layer.model };
+    if (layer.router !== undefined) return { harness, router: layer.router };
   }
-  return {};
+  return { harness };
 }
 
 /** What an agent stage runs with, resolved by precedence: stage → agent → workflow → factory. */
@@ -31,9 +35,9 @@ export function resolveAgent(
   const agent = config.agents[agentName];
   const wf = config.definition.spec.defaults ?? {};
   const fd = config.factoryDefaults;
-  let harness = stage.harness ?? agent?.meta.harness ?? wf.harness ?? fd.harness ?? "claude-code";
-  const picked = pickModelOrRouter(stage, agent?.meta, wf, fd);
-  let model = picked.model;
+  const picked = agentModelSelection(stage, config);
+  let { harness, model } = picked;
+  let effort = agent?.meta.effort ?? wf.effort ?? fd.effort;
   let routerDecision: RouterDecisionView | undefined;
   let routerError: string | undefined;
   const permissions =
@@ -77,6 +81,7 @@ export function resolveAgent(
       if (resolved.ok) {
         routerDecision = resolved.value;
         model = resolved.value.resolvedModel;
+        effort = resolved.value.resolvedEffort ?? effort;
         if (resolved.value.resolvedHarness !== undefined) harness = resolved.value.resolvedHarness;
       } else {
         routerError = resolved.error;
@@ -107,6 +112,7 @@ export function resolveAgent(
     agentName,
     harness,
     model,
+    effort: stage.effort ?? effort,
     ...(routerDecision === undefined ? {} : { routerDecision }),
     ...(routerError === undefined ? {} : { routerError }),
     permissions,

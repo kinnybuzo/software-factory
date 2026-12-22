@@ -74,7 +74,7 @@ describe("exec driver: what the harness process receives", () => {
       FAKE_HARNESS_RECORD_ENV: "ANTHROPIC_BASE_URL,ANTHROPIC_API_KEY,CLAUDE_CONFIG_DIR,HOME",
     });
     const scenario = fixtureScenario("claude/multi_turn");
-    const started = await driver.start(spec({ model: "claude-sonnet-4-6" }));
+    const started = await driver.start(spec({ model: "claude-sonnet-4-6", effort: "high" }));
     if (!started.ok) throw new Error(started.error.message);
     const session = started.value;
     for (const t of scenario.turns)
@@ -98,6 +98,10 @@ describe("exec driver: what the harness process receives", () => {
       "mcp__factory__*",
     ]);
     expect(one?.args).not.toContain("--resume");
+    for (const turn of [one, two]) {
+      const effort = turn?.args.indexOf("--effort") ?? -1;
+      expect(turn?.args.slice(effort, effort + 2)).toEqual(["--effort", "high"]);
+    }
     expect(one?.prompt).toBe(scenario.turns[0]?.prompt);
     expect(two?.args.slice(-2)).toEqual(["--resume", scenario.sessionId]);
     expect(one?.env).toEqual({
@@ -116,7 +120,7 @@ describe("exec driver: what the harness process receives", () => {
       FAKE_HARNESS_RECORD_ENV: "CODEX_HOME,OPENAI_API_KEY",
     });
     const scenario = fixtureScenario("codex/multi_turn");
-    const started = await driver.start(spec());
+    const started = await driver.start(spec({ effort: "xhigh" }));
     if (!started.ok) throw new Error(started.error.message);
     for (const t of scenario.turns)
       expect((await runOneTurn(started.value, t.prompt)).result.status).toBe("completed");
@@ -128,11 +132,31 @@ describe("exec driver: what the harness process receives", () => {
     expect(one?.args.at(-1)).toBe("-");
     expect(one?.args).not.toContain("resume");
     expect(two?.args.slice(-3)).toEqual(["resume", scenario.sessionId, "-"]);
+    for (const turn of [one, two]) {
+      const effort = turn?.args.indexOf('model_reasoning_effort="xhigh"') ?? -1;
+      expect(turn?.args.slice(effort - 1, effort + 1)).toEqual([
+        "-c",
+        'model_reasoning_effort="xhigh"',
+      ]);
+    }
     expect(one?.env).toEqual({
       CODEX_HOME: join(dir, "config"),
       OPENAI_API_KEY: MODEL_PROXY_PLACEHOLDER_KEY,
     });
     await started.value.close();
+  });
+
+  it("rejects reasoning effort the harness cannot apply", async () => {
+    const claude = fakeDriver(claudeCodeProtocol(), "claude/multi_turn");
+    expect(await claude.start(spec({ effort: "none" }))).toMatchObject({
+      ok: false,
+      error: { code: "invalid_spec", message: expect.stringContaining("claude-code") },
+    });
+    const opencode = fakeDriver(opencodeProtocol(), "opencode/multi_turn");
+    expect(await opencode.start(spec({ effort: "high" }))).toMatchObject({
+      ok: false,
+      error: { code: "invalid_spec", message: expect.stringContaining("opencode") },
+    });
   });
 
   it("OpenCode: run --format json, isolated config env, resume --session on turn 2, proxy env", async () => {

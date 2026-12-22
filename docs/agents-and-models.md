@@ -108,6 +108,12 @@ The schema (`common.schema.json#/$defs/ModelSelector`) requires `<vendor>/<model
 
 Concrete models are needed for actual agent stages. Wildcards such as `openai/*` are accepted by the selector schema where a pattern is useful, for example an LLM judge.
 
+### Reasoning effort
+
+Set `effort: high` on an agent stage, in agent front matter, or in workflow or factory `spec.defaults`. A ModelRouter target can also set `effort` alongside its model. The stage's setting wins, followed by the selected target, agent, workflow and factory. When every layer omits it, the harness uses its own default.
+
+Claude Code receives `--effort` and Codex receives `-c model_reasoning_effort`. Both accept `low`, `medium`, `high`, `xhigh` and `max` where the installed version and model support them. Codex also accepts `none`, `minimal` and `ultra` on supported models and versions. Setting effort on another harness produces an error.
+
 ### Which provider route a harness uses
 
 `harnessModelProvider` in `packages/agent-stage/src/harnesses.ts` maps a harness and selector to the model proxy's provider route:

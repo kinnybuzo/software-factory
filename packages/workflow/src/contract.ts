@@ -99,6 +99,7 @@ import type {
   PoolSpec,
   Principal,
   PrincipalRef,
+  ReasoningEffort,
   RiskTier,
   Role,
   RunActionRequest,
@@ -205,6 +206,7 @@ export type AgentStageRequest = {
   /** After the stage → agent → workflow-defaults precedence. */
   harness: string;
   model?: string;
+  effort?: ReasoningEffort;
   permissions: Permissions;
   profile?: { name: string; spec: TaskProfileSpec };
   runner: { name: string; spec: RunnerSpec };

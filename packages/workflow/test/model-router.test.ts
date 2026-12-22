@@ -1,4 +1,9 @@
-import { API_VERSION, type ModelRouterSpec, type WorkItem } from "@agentrail/contracts";
+import {
+  API_VERSION,
+  type ModelRouterSpec,
+  type ReasoningEffort,
+  type WorkItem,
+} from "@agentrail/contracts";
 import { describe, expect, it } from "vitest";
 import {
   compileFactory,
@@ -6,6 +11,7 @@ import {
   resolveModelRouterSync,
   type TeamPolicyView,
 } from "../src/index.ts";
+import { coordinatorFor } from "./dispatch-harness.ts";
 
 const WORK: WorkItem = {
   id: "w_router_1",
@@ -196,7 +202,16 @@ describe("Declarative ModelRouter resolution", () => {
 });
 
 describe("compileFactory ModelRouter integration", () => {
-  const baseDocs = () => [
+  type Efforts = {
+    stage?: ReasoningEffort;
+    target?: ReasoningEffort;
+    agent?: ReasoningEffort;
+    workflow?: ReasoningEffort;
+    factory?: ReasoningEffort;
+  };
+  const effortField = (effort: ReasoningEffort | undefined) =>
+    effort === undefined ? {} : { effort };
+  const baseDocs = (efforts: Efforts = {}, router = RULES_ROUTER) => [
     {
       file: ".factory/factory.yaml",
       data: {
@@ -206,7 +221,7 @@ describe("compileFactory ModelRouter integration", () => {
         spec: {
           pools: { local: { providers: [{ type: "docker", isolation: "container" }] } },
           routing: [{ default: "local" }],
-          defaults: { runner: "default" },
+          defaults: { runner: "default", ...effortField(efforts.factory) },
         },
       },
     },
@@ -225,7 +240,10 @@ describe("compileFactory ModelRouter integration", () => {
         apiVersion: API_VERSION,
         kind: "ModelRouter",
         metadata: { name: "coding-tier" },
-        spec: RULES_ROUTER,
+        spec: {
+          ...router,
+          default: { ...router.default, ...effortField(efforts.target) },
+        },
       },
     },
     {
@@ -236,12 +254,14 @@ describe("compileFactory ModelRouter integration", () => {
         metadata: { name: "ship", version: 1 },
         spec: {
           artifacts: { change: { type: "git/change" } },
+          defaults: effortField(efforts.workflow),
           stages: [
             {
               id: "implement",
               kind: "agent",
               router: "coding-tier",
               outputs: ["change"],
+              ...effortField(efforts.stage),
             },
           ],
         },
@@ -256,6 +276,48 @@ describe("compileFactory ModelRouter integration", () => {
       instructions: "Implement the task.",
       digest: `sha256:${"b".repeat(64)}` as const,
     },
+  });
+
+  it("carries the highest-priority effort from pinned configuration to the worker", async () => {
+    const efforts: Efforts = {
+      stage: "max",
+      target: "xhigh",
+      agent: "high",
+      workflow: "medium",
+      factory: "low",
+    };
+    const layers = ["stage", "target", "agent", "workflow", "factory", undefined] as const;
+    const router: ModelRouterSpec = {
+      ...RULES_ROUTER,
+      rules: [{ id: "never", when: "false", target: RULES_ROUTER.default }],
+    };
+    for (const layer of layers) {
+      const compiled = await compileFactory(baseDocs(efforts, router), {
+        builtins: false,
+        loadAgent: () => {
+          const agent = loadAgent();
+          return {
+            ...agent,
+            value: {
+              ...agent.value,
+              meta: { ...agent.value.meta, ...effortField(efforts.agent) },
+            },
+          };
+        },
+      });
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.error));
+      const c = await coordinatorFor({ factory: compiled.value, workflow: "ship" });
+      const worker = c.worker("alice-mbp");
+      await worker.hello();
+      await c.submit();
+      const assigned = await worker.assigned("c-1");
+      if (layer === undefined) {
+        expect(assigned.request).not.toHaveProperty("effort");
+      } else {
+        expect(assigned.request.effort).toBe(efforts[layer]);
+        delete efforts[layer];
+      }
+    }
   });
 
   it("pins referenced ModelRouters into RunConfig and enforces team policy floors", async () => {

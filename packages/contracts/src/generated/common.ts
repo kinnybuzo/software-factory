@@ -69,6 +69,13 @@ export type ModelSelector = string;
  */
 export type ConcreteModel = string;
 
+/**
+ * Native reasoning effort for Claude Code or Codex. Available levels depend on the harness and
+ * model. The stage's effort takes precedence over its selected router target, then agent, workflow
+ * and factory defaults. Omit it everywhere to use the harness default.
+ */
+export type ReasoningEffort = "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+
 /** An agent harness, such as 'claude-code' or 'codex'. */
 export type Harness = string;
 
@@ -92,6 +99,7 @@ export type Defaults = {
   runner?: RunnerRef;
   harness?: Harness;
   model?: ModelSelector;
+  effort?: ReasoningEffort;
   router?: RouterRef;
 };
 

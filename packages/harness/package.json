@@ -14,6 +14,7 @@
     "goldens": "bun scripts/update-goldens.ts"
   },
   "dependencies": {
+    "@agentrail/contracts": "workspace:*",
     "@agentrail/sandbox": "workspace:*"
   },
   "devDependencies": {

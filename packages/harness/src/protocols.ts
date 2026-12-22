@@ -7,6 +7,7 @@
  * against a live run yet (Phase 0 makes none); ADR-0001 lists the live checks.
  */
 
+import type { ReasoningEffort } from "@agentrail/contracts";
 import type { HarnessCapabilities } from "./capabilities.ts";
 import { MODEL_PROXY_PLACEHOLDER_KEY, type SessionSpec } from "./driver.ts";
 import type { HarnessKind } from "./events.ts";
@@ -42,6 +43,7 @@ export interface ExecProtocol {
   /** Requires an absolute run-owned home and gives its isolation env precedence over extras. */
   readonly requiresIsolatedHome?: boolean;
   readonly capabilities: HarnessCapabilities;
+  readonly efforts?: readonly ReasoningEffort[];
   spawn?(runner: ProcessRunner, spawn: SpawnSpec, input: InvocationInput): Promise<SpawnResult>;
   invocation(input: InvocationInput): Invocation;
   createMapper(spec: SessionSpec): ProtocolMapper;
@@ -98,6 +100,7 @@ export function claudeCodeProtocol(options: ClaudeCodeProtocolOptions = {}): Exe
     harness: "claude-code",
     driverId: "claude-code-exec",
     binary: "claude",
+    efforts: ["low", "medium", "high", "xhigh", "max"],
     capabilities: partial
       ? CLAUDE_CODE_EXEC_CAPABILITIES
       : {
@@ -108,6 +111,7 @@ export function claudeCodeProtocol(options: ClaudeCodeProtocolOptions = {}): Exe
       const args: string[] = ["-p", "--output-format", "stream-json", "--verbose"];
       if (partial) args.push("--include-partial-messages");
       if (spec.model) args.push("--model", spec.model);
+      if (spec.effort) args.push("--effort", spec.effort);
       const policy = spec.permissions;
       if (policy.mode === "allowlist") {
         // dontAsk: anything that would prompt is denied. Never blocks.
@@ -193,10 +197,12 @@ export function codexProtocol(): ExecProtocol {
     harness: "codex",
     driverId: "codex-exec",
     binary: "codex",
+    efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
     capabilities: CODEX_EXEC_CAPABILITIES,
     invocation({ spec, prompt, resumeSessionId }) {
       const args: string[] = ["exec", "--json", "--skip-git-repo-check"];
       if (spec.model) args.push("--model", spec.model);
+      if (spec.effort) args.push("-c", `model_reasoning_effort=${JSON.stringify(spec.effort)}`);
       // Codex has no tool allowlist. allowlist mode keeps its own sandbox on;
       // sandbox-boundary hands the boundary to our sandbox. Approvals never prompt.
       args.push(

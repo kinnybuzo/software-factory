@@ -18,6 +18,7 @@ import {
   type ModelRouterSpec,
   type ModelRouteTarget,
   type PolicyAllow,
+  type ReasoningEffort,
   type RiskTier,
   type RouterDecisionView,
   type Sha256,
@@ -253,10 +254,12 @@ function targetRefusal(
   return undefined;
 }
 
+type RouterDecision = RouterDecisionView & { resolvedEffort?: ReasoningEffort };
+
 function selectEligibleTarget(
   options: ResolveRouterOptions,
   primary: { route: string; target: ModelRouteTarget; reason: string; classifierLabel?: string },
-): Result<RouterDecisionView, string> {
+): Result<RouterDecision, string> {
   const policyLabel = options.policyLabel ?? "team policy";
   const digest = routerDigest(options.spec);
   const candidates: Array<{ route: string; target: ModelRouteTarget; isFallback: boolean }> = [
@@ -293,6 +296,7 @@ function selectEligibleTarget(
           matchedRoute: cand.route,
           resolvedModel: cand.target.model,
           ...(resolvedHarness === undefined ? {} : { resolvedHarness }),
+          ...(cand.target.effort === undefined ? {} : { resolvedEffort: cand.target.effort }),
           fallbackUsed: cand.isFallback,
           reason: cand.isFallback
             ? `${primary.reason}; fell back to ${cand.route} (${refusals.join("; ")})`
@@ -349,7 +353,7 @@ function matchRules(
  */
 export function resolveModelRouterSync(
   options: ResolveRouterOptions,
-): Result<RouterDecisionView, string> {
+): Result<RouterDecision, string> {
   const matched = matchRules(options.spec, options.context);
   if (!matched.ok) return matched;
   if (matched.value !== null) {
@@ -371,7 +375,7 @@ export function resolveModelRouterSync(
  */
 export async function resolveModelRouter(
   options: AsyncResolveRouterOptions,
-): Promise<Result<RouterDecisionView, string>> {
+): Promise<Result<RouterDecision, string>> {
   const matched = matchRules(options.spec, options.context);
   if (!matched.ok) return matched;
   if (matched.value !== null) {

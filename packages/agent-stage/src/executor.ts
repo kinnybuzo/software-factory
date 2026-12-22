@@ -257,6 +257,7 @@ class ExecutorAttempt extends Attempt {
       cwd: `${this.root}/${REPO_DIR}`,
       env,
       ...(model ? { model } : {}),
+      ...(request.effort === undefined ? {} : { effort: request.effort }),
       modelProxy: { baseUrl: modelBaseUrl(kind, modelProxyUrl, selector) },
       permissions: permissionPolicy(request.agent.meta, request.permissions),
       isolation: request.attachments?.some((file) => "hash" in file)
