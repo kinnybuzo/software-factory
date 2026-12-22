@@ -24,6 +24,7 @@ import { roleRank, type WorkSourceConfig } from "../sources.ts";
 import type { CelEvaluator } from "../work.ts";
 import type { PushAdmission, PushAdmissionStore } from "./admission.ts";
 import {
+  createGitHubCommentAdapter,
   GITHUB_ISSUE_COMMENT,
   type GitHubCommentAction,
   type GitHubCommentIdentity,
@@ -31,6 +32,7 @@ import {
   type GitHubCommentTarget,
   gitHubCommentFreshness,
   githubCommentAdapter,
+  githubCommentOptions,
   isGitHubComment,
 } from "./github-comment.ts";
 import { linearAdapter } from "./linear.ts";
@@ -77,7 +79,7 @@ const identifier = /^[a-z][a-z0-9_]{0,62}$/;
 const workflowRef = /^([a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?)(?:@[1-9][0-9]*)?$/;
 
 const providers = [
-  { adapter: githubCommentAdapter, fields: ["labels"] },
+  { adapter: githubCommentAdapter, fields: ["labels", "prefix"] },
   { adapter: sentryAdapter, fields: ["project"] },
   { adapter: pagerDutyAdapter, fields: ["service"] },
   { adapter: linearAdapter, fields: ["assignee", "team", "labels"] },
@@ -152,6 +154,8 @@ export type PushIntakeOptions = {
   cel?: CelEvaluator;
   /** Repository role rank (0 for no access), from GitHub using this authenticated identity. */
   githubCommentPermission?: GitHubCommentPermission;
+  /** Authenticated GitHub login accepted alongside the configured command prefix. */
+  githubBotLogin?: string;
   /**
    * Adapters by source id, in place of the built-in adapter for that source's type. Without
    * one, a source uses the built-in adapter, as before. Sources whose adapter is injected may
@@ -211,7 +215,9 @@ function compile(source: WorkSourceConfig, provider: Provider, options: PushInta
   const { adapter, fields } = provider;
   const unknown = Object.keys(filter).filter((key) => !["repo", "maxAge", ...fields].includes(key));
   if (unknown.length) throw Error(`unknown filter fields (${unknown.join(", ")})`);
-  const { repo, maxAge, transport, labels, ...select } = filter;
+  const { repo, maxAge, transport, labels, prefix, ...select } = filter;
+  if (prefix !== undefined && adapter !== githubCommentAdapter)
+    throw Error("configure the prefix on the injected GitHub adapter");
   const socket = adapter.provider === "slack" && transport !== "webhook";
   if (transport !== undefined && transport !== "socket_mode" && transport !== "webhook")
     throw Error("transport must be socket_mode or webhook");
@@ -244,7 +250,10 @@ function compile(source: WorkSourceConfig, provider: Provider, options: PushInta
     throw Error("when and dedupe_key templates need a CEL evaluator");
   return {
     type: source.type,
-    adapter,
+    adapter:
+      adapter === githubCommentAdapter
+        ? createGitHubCommentAdapter(githubCommentOptions(source, options.githubBotLogin))
+        : adapter,
     workflow: source.workflow,
     workflowName,
     socket,

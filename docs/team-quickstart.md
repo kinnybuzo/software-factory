@@ -257,6 +257,12 @@ A group command replaces that group's membership, repository list and budget. Th
 
 5. Have each person run `/factory link` in Slack. Open the link page while signed into the coordinator as that person, enter the private code and confirm. In the configured channel, `/factory Fix the parser's empty-input bug and add a regression test` submits a separate work item *(est.)*. Try that after the first GitHub run.
 
+### Choose a command prefix
+
+For Slack, register the slash command in your app and use the same `filter.command` on every Socket Mode `slack.command` source. With one distinct command, for example `/helper`, the app uses it for work, `/helper help`, `/helper link` and account-linking prompts. With multiple commands or no command filter, help and linking retain `/factory`. Slack mentions use the authenticated bot's user ID, so changing its display name does not affect routing.
+
+For GitHub, set `filter.prefix` on a `github.issue_comment` source to replace `/factory` for that source. For example, `filter: { repo: acme/app, prefix: /build }` accepts `/build run` and `/build retry` over signed webhooks and polling. The prefix is one token of up to 64 characters. The installed app's mention remains valid independently, and the same repository permissions apply.
+
 **Optional intake.** Add each source to `spec.intake.sources` with its own ID, a target workflow and a repository filter. Choose a workflow suitable for what the source sends.
 
 - **Linear:** use `linear.agent_session_created` and set `spec.integrations.linear` with the source ID, organization UUID and app user UUID. Set `poll` to true for polling. Store the OAuth app actor token as `linear.token`, and bind each requester's Linear organization/user UUID pair in the directory. Assign a test issue to the app from a linked account. For webhook delivery, also store the source signing secret.

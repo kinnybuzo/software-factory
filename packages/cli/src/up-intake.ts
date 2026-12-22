@@ -3,11 +3,11 @@ import { join } from "node:path";
 import type { IntakeEventReceivedPayload } from "@agentrail/contracts";
 import {
   type Connection,
-  createGitHubCommentAdapter,
   createGitHubCommentPoller,
   createPushIntake,
   GITHUB_ISSUE_COMMENT,
   type GitHubCommentCoordinator,
+  githubCommentOptions,
   githubCommentPermission,
   type InboundDelivery,
   openPushAdmissionStore,
@@ -15,7 +15,6 @@ import {
   type PushIntakeOptions,
   reader,
   repository,
-  type WorkSourceConfig,
 } from "@agentrail/intake";
 import {
   createLinearEffectors,
@@ -100,18 +99,8 @@ export function wireIntake(options: IntakeOptions) {
   const commentSources = sources.filter(({ type }) => type === GITHUB_ISSUE_COMMENT);
   if (commentSources.length && !github)
     throw Error("GitHub comment sources need a GitHub connection");
-  const commentOptions = github?.botLogin ? { botLogin: github.botLogin } : {};
-  const enabled = (s: WorkSourceConfig) =>
-    s.conversations === true &&
-    (typeof s.filter?.repo === "string" || Array.isArray(s.filter?.labels));
   const adapters: Record<string, PushAdapter> = Object.create(null);
   if (linear) adapters[linear.sourceId] = createLinearSessionAdapter(linear);
-  for (const source of commentSources)
-    if (source.id)
-      adapters[source.id] = createGitHubCommentAdapter({
-        ...commentOptions,
-        conversations: enabled(source),
-      });
   for (const source of sources) {
     if (linearSessionTypes.has(source.type) && (!linear || source.id !== linear.sourceId))
       throw Error("Linear session sources need a configured app installation");
@@ -121,6 +110,7 @@ export function wireIntake(options: IntakeOptions) {
     ...options,
     sources,
     adapters,
+    ...(github?.botLogin && { githubBotLogin: github.botLogin }),
     ...(github && {
       githubCommentPermission:
         options.githubCommentPermission ??
@@ -287,16 +277,13 @@ export function wireIntake(options: IntakeOptions) {
             typeof source.filter?.maxAge === "string" ? source.filter.maxAge : undefined,
           );
           const repos = typeof filterRepo === "string" ? [filterRepo] : github.repos;
-          // Explicit repo scoping is sufficient for opt-in threads. Keep label filters
-          // in the normal admission path and unscoped installations command-only.
-          const conversations = enabled(source);
+          const commentOptions = githubCommentOptions(source, github.botLogin);
           return [...new Set(repos.map(repository))].flatMap((repo) =>
-            (conversations ? [false, true] : [false]).map((inline) => {
+            (commentOptions.conversations ? [false, true] : [false]).map((inline) => {
               const poller = createGitHubCommentPoller({
                 ...github,
                 ...commentOptions,
                 inline,
-                conversations,
                 sourceId,
                 repo,
                 ...(lookbackMs === undefined ? {} : { lookbackMs }),

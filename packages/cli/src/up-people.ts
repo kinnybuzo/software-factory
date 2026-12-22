@@ -111,6 +111,15 @@ export async function wirePeople(options: PeopleOptions) {
     );
     const intake = createPushIntake({ ...config.intake, sources });
     if (!intake.ok) throw Error(intake.error.join(", "));
+    // One app owns help and linking across all repository routes. Preserve
+    // the default for mention-only apps and apps with several slash commands.
+    const commands = new Set(
+      sources.filter((s) => s.type === "slack.command").map((s) => s.filter?.command),
+    );
+    const [configured] = commands;
+    const command = commands.size === 1 && typeof configured === "string" ? configured : "/factory";
+    if (!/^\/[^\s<>`]{1,31}$/u.test(command))
+      throw Error("Expected a Slack slash command of up to 32 characters");
     const admissions = openPushAdmissionStore(join(stateDir, "slack-admissions"));
     const links = peopleLinks(
       join(stateDir, "slack-links.json"),
@@ -118,6 +127,7 @@ export async function wirePeople(options: PeopleOptions) {
       now,
       new URL(options.webBaseUrl).origin,
       options.directory,
+      command,
     );
     const web = slackWebApi({
       appToken: config.appToken,
@@ -125,6 +135,7 @@ export async function wirePeople(options: PeopleOptions) {
       fetch: transport,
     });
     const app = createSlackApp({
+      command,
       sources: sources.map((s) => s.id as string),
       teams: [config.team],
       ...(config.threads ? { threads: config.threads } : {}),

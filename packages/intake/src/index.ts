@@ -38,6 +38,7 @@ export {
   type GitHubCommentOptions,
   type GitHubCommentTarget,
   githubCommentAdapter,
+  githubCommentOptions,
   type ParsedGitHubComment,
   parseGitHubCommentCommand,
 } from "./push/github-comment.ts";

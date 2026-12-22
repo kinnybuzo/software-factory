@@ -160,6 +160,35 @@ async function issue(people: Awaited<ReturnType<typeof wirePeople>>, now: number
   return code;
 }
 
+it("uses a shared custom slash command for help, account linking and the link form", async () => {
+  const { opts, t } = await fixture();
+  if (!opts.slack) throw Error("Missing Slack fixture");
+  opts.slack.intake = {
+    sources: ["one", "two"].map((id) => ({
+      id,
+      type: "slack.command",
+      workflow: "people",
+      filter: { repo: `acme/${id}`, command: "/helper" },
+    })),
+  };
+  const people = await wirePeople(opts);
+  const send = async (text: string) => {
+    const envelope = slashCommand(PRIYA, text);
+    envelope.payload.command = "/helper";
+    const ack = await people.slack?.handle(envelope, t.clock.now);
+    return ack?.ack && String(ack.payload?.text);
+  };
+  expect(await send("help")).toContain("/helper link");
+  const page = await people.link?.(new Request(`${origin}/link`), {
+    actor: author,
+    proof: tailnet,
+  });
+  expect(await page?.text()).toContain("Code from /helper link");
+  const code = String(await send("link")).match(/\*([A-Z0-9]{5}-[A-Z0-9]{5})\*/)?.[1];
+  if (!code) throw Error("Missing Slack code");
+  expect((await redeem(people, code)).status).toBe(200);
+});
+
 it("persists single-use Slack codes and failed redemptions, and records a self-binding", async () => {
   const { opts, t, directory } = await fixture();
   const p = await wirePeople(opts);
@@ -670,7 +699,7 @@ it("uses one Socket Mode connection for mentions, slash commands and card taps",
             id: "cmd",
             type: "slack.command",
             workflow: "people",
-            filter: { repo: "acme/app", command: "/factory" },
+            filter: { repo: "acme/app", command: "/helper" },
           },
           {
             id: "mention",
@@ -700,11 +729,9 @@ it("uses one Socket Mode connection for mentions, slash commands and card taps",
         bindsTo: [{ name: "change", hash: `sha256:${"0".repeat(64)}` }],
       }),
     );
-    for (const envelope of [
-      appMention(PRIYA, "fix the parser"),
-      slashCommand(PRIYA, "fix the wrapper"),
-      tap,
-    ]) {
+    const task = slashCommand(PRIYA, "fix the wrapper");
+    task.payload.command = "/helper";
+    for (const envelope of [appMention(PRIYA, "fix the parser"), task, tap]) {
       connection.send(envelope);
       await until(
         () => connection.received.some((r) => r.envelope_id === envelope.envelope_id),

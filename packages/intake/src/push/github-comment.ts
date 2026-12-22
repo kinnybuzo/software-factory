@@ -2,6 +2,7 @@ import type { Identity } from "@agentrail/contracts";
 import { redact } from "@agentrail/github";
 import type { IntakeObservation } from "../contract.ts";
 import { repository } from "../github.ts";
+import type { WorkSourceConfig } from "../sources.ts";
 import { DAY_MS, date, ignored, malformed, object, refuse, signedAdapter } from "./signature.ts";
 
 export const GITHUB_ISSUE_COMMENT = "github.issue_comment";
@@ -10,12 +11,26 @@ const maxCommentLength = 65_536;
 const maxFutureMs = 300_000;
 
 export type GitHubCommentOptions = {
-  /** Replaces /factory. A configured bot mention is also accepted. */
   conversations?: boolean;
   inline?: boolean;
+  /** Replaces /factory. A configured bot mention is also accepted. */
   prefix?: string;
   botLogin?: string;
 };
+
+/** Use the same parser settings for a source's signed deliveries and polling. */
+export function githubCommentOptions(source: WorkSourceConfig, botLogin?: string) {
+  const { prefix, repo, labels } = source.filter ?? {};
+  if (prefix !== undefined && typeof prefix !== "string")
+    throw Error("Expected a GitHub comment command prefix string");
+  return {
+    ...(prefix !== undefined && { prefix }),
+    ...(botLogin && { botLogin }),
+    // Keep unscoped installations command-only.
+    conversations:
+      source.conversations === true && (typeof repo === "string" || Array.isArray(labels)),
+  };
+}
 
 export type GitHubCommentAction =
   | { kind: "guide"; mode: "next_turn" | "interrupt"; message: string }
