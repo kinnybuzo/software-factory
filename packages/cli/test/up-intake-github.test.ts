@@ -222,7 +222,19 @@ describe("factory up GitHub comment intake", () => {
     }
   });
 
-  it("admits signed webhooks and polled comments once, passes stable proof, and records refusals", async () => {
+  it("rejects invalid GitHub command prefixes at source compilation", () => {
+    for (const prefix of [42, "", "/two words", "x".repeat(65)]) {
+      const result = createPushIntake({
+        sources: [
+          { id: sourceId, type: "github.issue_comment", workflow: "fix", filter: { prefix } },
+        ],
+      });
+      expect(result.ok ? [] : result.error).toEqual([expect.stringContaining("prefix")]);
+    }
+  });
+
+  it.each([undefined, "/helper"])("deduplicates push and poll (%s)", async (prefix) => {
+    const cmd = prefix ?? "/factory";
     const stateDir = mkdtempSync(join(tmpdir(), "sf-p3-05a-comments-"));
     let handle: ServeOptions["fetch"] | undefined;
     const serve: Serve = async (options) => {
@@ -291,15 +303,15 @@ describe("factory up GitHub comment intake", () => {
       },
     );
 
-    const start = comment(100, "/factory run reproduce this");
+    const start = comment(100, `${cmd} run reproduce this`);
     const fetch = vi.fn(async (url: URL) => {
       if (url.pathname.endsWith("/issues/comments"))
         return Response.json([
           start,
           comment(102, "@factory-bot interrupt replace this", alex, pull.number),
-          comment(103, "/factory cancel", unknown),
-          comment(104, "/factory retry"),
-          comment(105, "/factory cancel"),
+          comment(103, `${cmd} cancel`, unknown),
+          comment(104, `${cmd} retry`),
+          comment(105, `${cmd} cancel`),
         ]);
       if (url.pathname.endsWith("/issues/17")) return Response.json(issue);
       if (url.pathname.endsWith("/issues/18")) return Response.json(pull);
@@ -309,7 +321,14 @@ describe("factory up GitHub comment intake", () => {
     });
     const wiring = wireIntake({
       stateDir,
-      sources: [{ id: sourceId, type: "github.issue_comment", workflow: "fix" }],
+      sources: [
+        {
+          id: sourceId,
+          type: "github.issue_comment",
+          workflow: "fix",
+          filter: prefix ? { prefix } : {},
+        },
+      ],
       sourceSecrets: [{ sourceId, secrets: [signer] }],
       github: {
         host: "github.example",
@@ -345,9 +364,10 @@ describe("factory up GitHub comment intake", () => {
           }),
         );
       };
+      if (prefix) expect((await send(comment(107, "/factory run old prefix"))).ok).toBe(true);
       expect((await send(start)).ok).toBe(true);
-      expect((await send(comment(101, "/factory guide use a timeout"))).ok).toBe(true);
-      expect((await send(comment(106, "/factory retry", unknown))).ok).toBe(true);
+      expect((await send(comment(101, `${cmd} guide use a timeout`))).ok).toBe(true);
+      expect((await send(comment(106, `${cmd} retry`, unknown))).ok).toBe(true);
       await running.poll();
       expect(work).toEqual([
         expect.objectContaining({

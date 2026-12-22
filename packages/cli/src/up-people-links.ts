@@ -89,6 +89,7 @@ export function peopleLinks(
   now: () => number,
   origin: string,
   directory: () => DirectoryView | Promise<DirectoryView>,
+  command: string,
 ) {
   const store = privateState<LinkState>(path, () => ({ codes: [], failures: [] }));
   function current(time: number) {
@@ -147,7 +148,7 @@ export function peopleLinks(
       return reply("Sign in over the tailnet to link your Slack account.", 403);
     if (request.method === "GET")
       return page(
-        '<label>Code from /factory link <input name="code" maxlength="32" required></label><button>Review account</button>',
+        `<label>Code from ${label(command)} link <input name="code" maxlength="32" required></label><button>Review account</button>`,
       );
     if (request.method !== "POST") return reply("Use GET or POST.", 405);
     if (request.headers.get("origin") !== origin) return reply("Invalid origin.", 403);
