@@ -48,7 +48,7 @@ export type ThreadTurn = {
   /** Exact inbound Slack message, distinct from the thread root. */
   messageTs?: string;
   /** Bound before admission so replay cannot retarget a later run. */
-  followUp?: { workflow: string; target?: { id: string; version: string } };
+  followUp?: { workflow: string; sourceId?: string; target?: { id: string; version: string } };
   runId?: string;
   questionId?: string;
   workItemId?: string;
@@ -534,20 +534,27 @@ export function createPushIntake(options: PushIntakeOptions) {
     return { ok: false, error: { code: "unavailable", message } };
   }
 
+  async function admitsGitHub(sourceId: string, repo: string, identity: GitHubCommentIdentity) {
+    const source = byId.get(sourceId);
+    if (!source?.githubMinRank || (source.repo && source.repo !== repo)) return false;
+    const rank = await options.githubCommentPermission?.(repo, identity);
+    return rank !== undefined && Number.isSafeInteger(rank) && rank >= source.githubMinRank;
+  }
+
   async function prepareGitHubComment(
     candidate: GitHubCandidate,
     coordinator: PushCoordinator,
   ): Promise<Result<PushMatch>> {
-    const { comment, identity, requester, source, request } = candidate;
+    const { comment, identity, requester, request } = candidate;
     const permission = options.githubCommentPermission;
     if (!permission) return unavailable("GitHub comment permission lookup is unavailable");
-    let rank: number;
+    let admitted: boolean;
     try {
-      rank = await permission(comment.target.repo, identity);
+      admitted = await admitsGitHub(comment.source.id, comment.target.repo, identity);
     } catch {
       return unavailable("Could not verify the GitHub repository permission");
     }
-    if (!Number.isSafeInteger(rank) || rank < (source.githubMinRank ?? Infinity))
+    if (!admitted)
       return { ok: true, value: rejectGitHubComment(candidate, "requester_not_admitted") };
 
     const secrets = sourceSecrets.get(comment.source.id)?.secrets ?? [];
@@ -773,6 +780,7 @@ export function createPushIntake(options: PushIntakeOptions) {
       recordAndSubmit,
       processDelivery,
       processPolledGitHubComment,
+      admitsGitHub,
       resumePending,
     },
   };

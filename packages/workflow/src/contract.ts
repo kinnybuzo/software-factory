@@ -190,6 +190,12 @@ export type AgentDefinition = {
   digest: Sha256;
 };
 
+export type AttachmentOrigin =
+  | "current message"
+  | "thread root"
+  | "earlier reply"
+  | "issue or PR description";
+
 /** One attempt of one agent stage: everything the executor needs, already resolved. */
 export type AgentStageRequest = {
   loopBranch?: LoopBranchIdentity;
@@ -212,6 +218,11 @@ export type AgentStageRequest = {
   pushRef?: string;
   /** Earlier stages' outputs named by the stage's `inputs`. Content is in the `BlobStore`. */
   inputs: ProducedArtifact[];
+  /** Files from authenticated intake, staged outside the checkout on every attempt. */
+  attachments?: ({ name: string; origin?: AttachmentOrigin } & (
+    | { hash: Sha256; sizeBytes: number }
+    | { unavailable: "inaccessible" | "limit" }
+  ))[];
   /** What the stage must produce. */
   outputs: { name: Identifier; type: ArtifactType }[];
   /** Why the previous attempt was sent back. `text` is what the agent is shown. */

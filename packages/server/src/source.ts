@@ -173,6 +173,13 @@ export function projectionSource(
 
   let readTitle: ((hash: Sha256) => Promise<string | undefined>) | undefined;
   const titles = new Map<Sha256, string>();
+  // A cold projection may include years of runs. Bound both pending blob reads and the cache.
+  async function withTitles<T>(rows: T[], apply: (row: T) => Promise<void>) {
+    if (!readTitle) return;
+    const batch = 8;
+    for (let offset = 0; offset < rows.length; offset += batch)
+      await Promise.all(rows.slice(offset, offset + batch).map(apply));
+  }
   async function triageTitle(id: string) {
     if (!readTitle) return;
     // Rebuild retention and classification from the log after restoring a checkpoint.
@@ -183,6 +190,10 @@ export function projectionSource(
     if (cached) return cached;
     const title = await readTitle(hash).catch(() => undefined);
     if (!title || projection.triageHash(id) !== hash) return;
+    if (titles.size >= 2048) {
+      const oldest = titles.keys().next();
+      if (!oldest.done) titles.delete(oldest.value);
+    }
     titles.set(hash, title);
     return title;
   }
@@ -199,13 +210,10 @@ export function projectionSource(
     },
     async listRuns() {
       const runs = projection.listRuns();
-      if (readTitle)
-        await Promise.all(
-          runs.map(async (run) => {
-            const title = await triageTitle(run.id);
-            if (title) run.workItem.title = title;
-          }),
-        );
+      await withTitles(runs, async (run) => {
+        const title = await triageTitle(run.id);
+        if (title) run.workItem.title = title;
+      });
       return runs;
     },
     async getRun(id, viewer) {
@@ -226,24 +234,18 @@ export function projectionSource(
       if (current?.prime)
         await Promise.all(projection.inboxConfigDigests().map((digest) => current.prime?.(digest)));
       const items = projection.inbox(viewer);
-      if (readTitle)
-        await Promise.all(
-          items.map(async (item) => {
-            const title = await triageTitle(item.run.id);
-            if (title) item.title = item.workItem.title = title;
-          }),
-        );
+      await withTitles(items, async (item) => {
+        const title = await triageTitle(item.run.id);
+        if (title) item.title = item.workItem.title = title;
+      });
       return items;
     },
     async listWorkItems() {
       const items = projection.listWorkItems();
-      if (readTitle)
-        await Promise.all(
-          items.map(async ({ workItem, runIds }) => {
-            const title = runIds[0] && (await triageTitle(runIds[0]));
-            if (title) workItem.title = title;
-          }),
-        );
+      await withTitles(items, async ({ workItem, runIds }) => {
+        const title = runIds[0] && (await triageTitle(runIds[0]));
+        if (title) workItem.title = title;
+      });
       return items;
     },
     findingsReports: async () => projection.findingsReports(),

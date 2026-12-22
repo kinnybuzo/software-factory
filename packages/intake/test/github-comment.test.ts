@@ -240,6 +240,25 @@ describe("GitHub issue and PR comment adapter", () => {
 });
 
 describe("comment admission", () => {
+  it("rechecks the configured source role and repository when a conversation acts later", async () => {
+    let rank = 2;
+    const githubCommentPermission = async () => rank;
+    const actor = { kind: "github", login: "alex", id: 42 } as const;
+    const repo = "acme/checkout";
+    const { admitsGitHub } = setup({
+      admission: { requester_roles: ["triage"] },
+      githubCommentPermission,
+    });
+    expect(await setup({ githubCommentPermission }).admitsGitHub(sourceId, repo, actor)).toBe(
+      false,
+    );
+    expect(await admitsGitHub(sourceId, repo, actor)).toBe(true);
+    expect(await admitsGitHub(sourceId, "acme/other", actor)).toBe(false);
+    expect(await admitsGitHub("missing", repo, actor)).toBe(false);
+    rank = 1;
+    expect(await admitsGitHub(sourceId, repo, actor)).toBe(false);
+  });
+
   it("records ignored and rejected deliveries, and checks team and repository authority", async () => {
     const dir = mkdtempSync(join(tmpdir(), "intake-github-admission-"));
     try {

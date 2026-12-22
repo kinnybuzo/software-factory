@@ -3,7 +3,7 @@ kind: WorkflowTemplate
 metadata:
   name: conversation.reply
   domain: software
-  version: 2
+  version: 4
 spec:
   defaults:
     permissions: read_only
@@ -15,18 +15,45 @@ spec:
         type: object
         properties:
           action:
-            {
-              type: string,
-              enum: [answer, change, guide, retry, cancel, close, reopen, replace, merge],
-            }
+            type: string
+            enum:
+              - answer
+              - blocked
+              - work
+              - clarify
+              - change
+              - guide
+              - retry
+              - cancel
+              - close
+              - reopen
+              - replace
+              - merge
           message: { type: string }
           pull: { type: integer }
         required: [action, message, pull]
+    result:
+      type: meta/thread_result
+      schema:
+        type: object
+        properties:
+          outcome: { type: string, enum: [completed, blocked] }
+          message: { type: string }
+          files: { type: array, items: { type: string } }
+          share: { type: array, items: { type: string } }
+        required: [outcome, message, files, share]
+    report: { type: attachment/txt }
+    table: { type: attachment/csv }
   gates:
     secret_scan: { kind: builtin.secret_scan, enforcement: hard_mandatory }
   stages:
     - id: respond
       kind: agent
       agent: respond
-      permissions: read_only
       outputs: [intent]
+    - id: produce
+      kind: agent
+      agent: produce
+      when: "intent.action == 'work'"
+      inputs: [intent]
+      outputs: [result, report, table]

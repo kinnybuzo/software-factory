@@ -4,6 +4,7 @@ import {
   GITHUB_ISSUE_COMMENT,
   type GitHubCommentCoordinator,
   type GitHubCommentRun,
+  type GitHubCommentTarget,
 } from "@agentrail/intake";
 import {
   type Coordinator,
@@ -25,6 +26,29 @@ function blockedOnGate(view: RunView | null) {
   return view?.current.kind === "blocked" && view.current.reason === "gate_failed";
 }
 
+export async function* linkedGitHubRuns(
+  runs: Pick<WorkflowEngine, "active" | "view">,
+  target: GitHubCommentTarget,
+) {
+  for (const runId of await runs.active()) {
+    const run = await runs.view(runId);
+    if (!run || TERMINAL.has(run.status) || run.workItem.repo?.toLowerCase() !== target.repo)
+      continue;
+    const source = run.workItem.source;
+    const sourceMatches =
+      source.externalId?.toLowerCase() === `${target.repo}#${target.number}` ||
+      source.externalId === `#${target.number}`;
+    const linked =
+      (target.kind === "pull_request" && pullNumberOf(run) === target.number) ||
+      (sourceMatches &&
+        (source.type === GITHUB_ISSUE_COMMENT ||
+          (target.kind === "pull_request"
+            ? source.type === "github.pull_request"
+            : source.type === "github.issue" || source.type.startsWith("github.issue_"))));
+    if (linked) yield run;
+  }
+}
+
 /** Comment admission chooses the target once. The coordinator checks authority when it acts. */
 export function githubCommentCoordinator(
   coordinator: Pick<Coordinator, "act" | "recordIntake" | "submitWorkItem">,
@@ -37,26 +61,11 @@ export function githubCommentCoordinator(
     submitWorkItem: (request) => coordinator.submitWorkItem(request),
     async resolveGitHubCommentRun(target) {
       let matched: GitHubCommentRun | undefined;
-      for (const runId of await runs.active()) {
-        const run = await runs.view(runId);
-        if (!run || TERMINAL.has(run.status) || run.workItem.repo?.toLowerCase() !== target.repo)
-          continue;
-        const source = run.workItem.source;
-        const sourceMatches =
-          source.externalId?.toLowerCase() === `${target.repo}#${target.number}` ||
-          source.externalId === `#${target.number}`;
-        const linked =
-          (target.kind === "pull_request" && pullNumberOf(run) === target.number) ||
-          (sourceMatches &&
-            (source.type === GITHUB_ISSUE_COMMENT ||
-              (target.kind === "pull_request"
-                ? source.type === "github.pull_request"
-                : source.type === "github.issue" || source.type.startsWith("github.issue_"))));
-        if (!linked) continue;
+      for await (const run of linkedGitHubRuns(runs, target)) {
         // A comment cannot specify a run ID. Leave an ambiguous subject alone.
         if (matched) return { ok: true, value: undefined };
         matched = {
-          runId,
+          runId: run.runId,
           workItemId: run.workItem.id,
           workflow: run.template.name,
           guideOnGateFailure: blockedOnGate(run),

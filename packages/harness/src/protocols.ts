@@ -125,6 +125,7 @@ export function claudeCodeProtocol(options: ClaudeCodeProtocolOptions = {}): Exe
       const iso = spec.isolation;
       if (iso?.mcpConfigPath) args.push("--strict-mcp-config", "--mcp-config", iso.mcpConfigPath);
       if (iso?.configDir) args.push("--setting-sources", "user");
+      if (iso?.inputDir) args.push("--add-dir", iso.inputDir);
       for (const dir of iso?.pluginDirs ?? []) args.push("--plugin-dir", dir);
       if (resumeSessionId) args.push("--resume", resumeSessionId);
 

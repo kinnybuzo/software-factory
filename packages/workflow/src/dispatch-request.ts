@@ -54,6 +54,10 @@ export type AttemptContextProvider = (
 export type AttemptRequestOptions = {
   profiles?: AttemptProfileResolution;
   context?: AttemptContextProvider | undefined;
+  attachments?: (
+    item: RunView["workItem"],
+    signal: AbortSignal,
+  ) => Promise<AgentStageRequest["attachments"]>;
 };
 
 export type RequestBuildError = ErrorInfo & { retryable?: boolean };
@@ -292,6 +296,11 @@ export async function buildRequest(
     if (!resolved.ok) return resolved;
     request.resources = resolved.value;
   }
+  if (options.attachments) {
+    const files = await options.attachments(v.workItem, signal);
+    signal.throwIfAborted();
+    if (files?.length) request.attachments = files;
+  }
   if (options.context) {
     signal.throwIfAborted();
     const context = await options.context(request, signal);
@@ -381,6 +390,7 @@ export async function toBody(
 export function requestBlobs(request: AgentStageRequest): Set<string> {
   const names = new Set<string>();
   for (const input of request.inputs) if (input.type !== "git/change") names.add(input.hash);
+  for (const file of request.attachments ?? []) if ("hash" in file) names.add(file.hash);
   if (request.feedback?.hash) names.add(request.feedback.hash);
   const archive = request.resume?.stateArchive?.hash;
   if (archive) names.add(archive);

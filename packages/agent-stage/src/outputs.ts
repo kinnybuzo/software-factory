@@ -25,6 +25,8 @@
  */
 import type { Identifier, RiskTier, SpawnTask } from "@agentrail/contracts";
 import {
+  attachmentBytes,
+  attachmentFormat,
   checkTaskList,
   REVIEW_RESPONSE,
   REVIEW_RESPONSE_BYTES,
@@ -38,7 +40,7 @@ import {
 import { fail, ok, type Step } from "./errors.ts";
 import { OUTPUT_DIR } from "./git.ts";
 
-export type OutputKind = "triage" | "text" | "change";
+export type OutputKind = "triage" | "text" | "change" | "attachment";
 
 export type PlannedOutput = {
   name: Identifier;
@@ -88,7 +90,17 @@ export function planOutputs(
         false,
       );
     }
-    if (type === "factory/triage") {
+    const format = attachmentFormat(type);
+    if (format) {
+      planned.push({
+        name,
+        type,
+        kind: "attachment",
+        file: `${OUTPUT_DIR}/${name}.${format.extension}`,
+        mediaType: format.mediaType,
+        maxBytes: attachmentBytes,
+      });
+    } else if (type === "factory/triage") {
       planned.push({
         name,
         type,
@@ -131,7 +143,7 @@ export function planOutputs(
     } else {
       return fail(
         "unsupported_output",
-        `output ${name} has type ${type}; an agent stage produces factory/triage, factory/tasks, text/*, git/change or a domain JSON artifact`,
+        `output ${name} has type ${type}; an agent stage produces factory/triage, factory/tasks, attachment/*, text/*, git/change or a domain JSON artifact`,
         false,
       );
     }
@@ -139,6 +151,12 @@ export function planOutputs(
   if (planned.filter((o) => o.kind === "change").length > 1) {
     return fail("unsupported_output", "an agent stage produces at most one git/change", false);
   }
+  const count = planned.filter((o) => o.kind === "attachment").length;
+  if (
+    count &&
+    (count === planned.length || new Set(planned.map((o) => o.name)).size !== planned.length)
+  )
+    return fail("unsupported_output", "Declare a primary output and unique output names", false);
   return ok(planned);
 }
 

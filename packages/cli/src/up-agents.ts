@@ -121,6 +121,7 @@ import {
   serveWorkersMcp,
   teamDirectory,
 } from "./up-serve-workers.ts";
+import { threadFiles } from "./up-thread-files.ts";
 import { teamPolicyView } from "./up-wave4-budgets.ts";
 import { mcpScoped, wireProfileResources } from "./up-wave4-resources.ts";
 import { liveSessions } from "./up-wave4-sessions.ts";
@@ -205,7 +206,11 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     join(input.stateDir, existsSync(join(input.stateDir, "replica.sqlite")) ? "blobs" : "evidence"),
   );
   let triageTitle: ((runId: string) => Promise<string | undefined>) | undefined;
-  if (env.FACTORY_SLACK_THREAD_TRIAGE === "1" && env.FACTORY_THREAD_WORKFLOW) {
+  if (
+    (env.FACTORY_SLACK_THREAD_TRIAGE === "1" ||
+      env.FACTORY_SLACK_THREAD_TRIAGE === "after_intent") &&
+    env.FACTORY_THREAD_WORKFLOW
+  ) {
     triageTitle = source.useTriageTitles?.(async (hash) => {
       const blob = await blobs.get(hash);
       return blob ? slackTriageTitle(blob.content) : undefined;
@@ -507,7 +512,15 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     await stopProxies();
     return fail(error instanceof Error ? error.message : String(error));
   }
+  const attachments =
+    env.FACTORY_THREAD_WORKFLOW && env.FACTORY_THREAD_ATTACHMENTS === "1"
+      ? threadFiles(input.stateDir).resolver(
+          { github, transport, ...(integrations.slack ? { slack: integrations.slack } : {}) },
+          blobs,
+        )
+      : undefined;
   const requestOptions = {
+    ...(attachments ? { attachments } : {}),
     ...(contextPrompt ? { context: contextPrompt } : {}),
     ...(profiles ? { profiles } : {}),
   };
@@ -682,7 +695,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     ...(observer && { observer }),
     ...(rt.observeMs === undefined ? {} : { observeMs: rt.observeMs }),
     resolveRepo: local?.resolveRepo ?? rt.resolveRepo ?? repoResolver(github, host),
-    ...(contextPrompt || profiles ? { requestOptions } : {}),
+    ...(contextPrompt || profiles || attachments ? { requestOptions } : {}),
     ...(previews ? { previews: previews.publish } : {}),
     // The one live-session ring (ADR-0020 §5): the dispatcher's `sessionEvents` writes it, and
     // `runSession` reads it.

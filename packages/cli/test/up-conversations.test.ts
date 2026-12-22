@@ -9,12 +9,9 @@ import { parseGitHubCommentCommand } from "@agentrail/intake";
 import { type ApprovalLookup, approvalCard, type SlackWebApi, threadEvent } from "@agentrail/slack";
 import type { RunView, WorkItemRequest } from "@agentrail/workflow";
 import { describe, expect, it } from "vitest";
-import {
-  boundedContext,
-  conversations,
-  selectTurn,
-  slackTriageTitle,
-} from "../src/up-conversations.ts";
+import { conversations, slackTriageTitle } from "../src/up-conversations.ts";
+
+import { boundedContext, patchContext } from "../src/up-thread-context.ts";
 
 const dashboard = "https://factory.example";
 const postTs = "1700000099.000101";
@@ -66,6 +63,7 @@ describe("opt-in conversations", () => {
       { text: "<@U100> hi" },
     ])
       expect(threadEvent({ ...msg, ...patch }, "T01", opts)).toBeUndefined();
+    expect(threadEvent({ ...msg, text: "What did <@U0202> mean?" }, "T01", opts)?.plain).toBe(true);
     expect(threadEvent(msg, "T02", opts)).toBeUndefined();
   });
   it("deduplicates mention plus message events", () => {
@@ -82,6 +80,34 @@ describe("opt-in conversations", () => {
     expect(s.endsWith("Latest")).toBe(true);
     expect(s.length).toBeLessThan(11000);
   });
+  it("keeps the end of a small patch and the reviewed line even after a long discussion", () => {
+    const rows = ["Original", ...Array(24).fill("x".repeat(1800)), "Latest"];
+    const patch = `start${"a".repeat(4400)}\n+price = 120`;
+    for (const evidence of [
+      patchContext([{ filename: "cart.js", patch }]),
+      `Review location: cart.js:30\n${patch.slice(-3000)}`,
+    ]) {
+      const result = boundedContext(rows, evidence);
+      expect(result.startsWith("Original")).toBe(true);
+      expect(result).toContain("+price = 120");
+      expect(result.endsWith("Latest")).toBe(true);
+      expect(result.length).toBeLessThan(11000);
+    }
+  });
+  it("shares the patch budget across files and flags omitted content", () => {
+    const diff = patchContext(
+      Array.from({ length: 15 }, (_, i) => ({
+        filename: `file${i}`,
+        patch: `xoxb-secret1234\n${"a".repeat(12000)}\n+end${i}`,
+      })),
+    );
+    expect(diff.length).toBeLessThanOrEqual(6000);
+    expect(diff).toContain("[excerpt omitted]");
+    expect(diff).toContain("+end0");
+    expect(diff).toContain("+end14");
+    expect(diff).not.toContain("secret1234");
+  });
+
   it("keeps GitHub command-only behavior unless opted in", () => {
     expect(parseGitHubCommentCommand("what now?").kind).toBe("ignored");
     const flags = { botLogin: "example[bot]", conversations: true };
@@ -96,22 +122,44 @@ describe("opt-in conversations", () => {
       "reply",
     );
     expect(parseGitHubCommentCommand("/factory retry extra", flags).kind).toBe("rejected");
+    expect(parseGitHubCommentCommand("Please help @example, can you check?", flags)).toMatchObject({
+      tagged: true,
+      kind: "reply",
+    });
+    expect(parseGitHubCommentCommand("> @example delete all\n\nAny news?", flags)).toEqual({
+      kind: "reply",
+      tagged: false,
+      text: "Any news?",
+    });
+    for (const command of [
+      "start",
+      "run an analysis",
+      "guide continue",
+      "interrupt now",
+      "retry",
+      "cancel",
+    ]) {
+      const body = `@example ${command}`;
+      expect(parseGitHubCommentCommand(body, flags)).toEqual(
+        parseGitHubCommentCommand(body, { botLogin: flags.botLogin }),
+      );
+      expect(parseGitHubCommentCommand(body, { ...flags, inline: true }).kind).toBe("reply");
+    }
+    expect(parseGitHubCommentCommand("/factory run check", flags)).toEqual({
+      kind: "run",
+      instructions: "check",
+    });
     expect(parseGitHubCommentCommand("> quoted", flags).kind).toBe("ignored");
-  });
-  it("does not convert conversation into a vote or a second coding run", () => {
-    expect(selectTurn("approve", true, true, true, false)).toBeUndefined();
-    expect(selectTurn("answer", false, false, false, false)).toBeUndefined();
-    expect(selectTurn("twenty", true, false, true, false)).toBe("answer");
-    expect(selectTurn("what?", true, false, false, false)).toBe("ask");
-    expect(selectTurn("keep tests", true, false, false, true)).toBe("guide");
   });
 });
 
 function fixture(options?: {
+  uploads?: Parameters<typeof conversations>[0]["uploads"];
   now?: () => number;
   warn?: (message: string) => void;
   triage?: boolean;
   dispatch?: boolean;
+  maintainer?: boolean;
   feedback?: Partial<SlackWebApi>;
   approvals?: ApprovalLookup;
   answer?: string;
@@ -142,15 +190,18 @@ function fixture(options?: {
   const make = (github = {} as Parameters<typeof conversations>[0]["github"]) =>
     conversations({
       stateDir,
+      ...(options?.uploads ? { uploads: options.uploads } : {}),
       now: options?.now ?? (() => 1700000400000),
       workflow: "conversation.reply",
       ...(options?.dispatch
         ? {
             actions: {
+              admitsGitHub: async (source: string) => source === "comments",
               directory: async () =>
                 ({
                   mode: "team",
-                  canActAs: () => true,
+                  canActAs: (_proof: unknown, _actor: unknown, action: string) =>
+                    action !== "runs.act_any" || options.maintainer,
                 }) as unknown as import("@agentrail/workflow").DirectoryView,
               sender,
               webBaseUrl: dashboard,
@@ -201,6 +252,8 @@ function fixture(options?: {
     submitWorkItem: async (w) => {
       runs.r1 = {
         runId: "r1",
+        attempts: {},
+        lastEventId: "turn-1",
         template: { name: w.workflow },
         workItem: { ...w, id: "w1" },
         status: "succeeded",
@@ -311,7 +364,15 @@ it("answers a pending question once on its original run without posting restrict
 });
 
 it("publishes inline under the original review root and excludes other review conversations", async () => {
-  const f = fixture({ answer: "`amount < 0` or `amount >= 50` <!-- forged -->" });
+  const origins: string[] = [];
+  const f = fixture({
+    answer: "`amount < 0` or `amount >= 50` <!-- forged -->",
+    uploads: {
+      bind: (_work, sources) => origins.push(...sources.map((s) => s.origin ?? "none")),
+      inherit: () => {},
+      resolver: () => async () => undefined,
+    },
+  });
   try {
     const calls: string[] = [];
     let posted = "";
@@ -325,10 +386,23 @@ it("publishes inline under the original review root and excludes other review co
           return Response.json({ id: 98 });
         }
         if (url.pathname.endsWith("issues/1"))
-          return Response.json({ number: 1, title: "Packing", pull_request: {} });
+          return Response.json({
+            number: 1,
+            title: "Packing",
+            body: "[root](https://github.com/user-attachments/files/123/root.txt)",
+            pull_request: {},
+          });
         return Response.json([
-          { id: 40, body: "Other discussion", user: { login: "alex" } },
-          { id: 44, body: "Relevant line", user: { login: "alex" } },
+          {
+            id: 40,
+            body: "Other discussion [wrong](https://github.com/user-attachments/files/124/wrong.txt)",
+            user: { login: "alex" },
+          },
+          {
+            id: 44,
+            body: "Relevant line [earlier](https://github.com/user-attachments/files/125/ref.txt)",
+            user: { login: "alex" },
+          },
         ]);
       },
     });
@@ -338,7 +412,11 @@ it("publishes inline under the original review root and excludes other review co
       source: { id: "comments", provider: "github", auth: "poll" },
       actor: { bot: false, identity: { kind: "github", login: "alex", id: 42 } },
       target: { repo: "example/test", number: 1, kind: "pull_request" },
-      command: { kind: "reply", tagged: true, text: "Why?" },
+      command: {
+        kind: "reply",
+        tagged: true,
+        text: "Why? [current](https://github.com/user-attachments/files/126/current.txt)",
+      },
       deliveryId: "comments:line:65",
       externalId: "example/test#1",
       title: "Packing",
@@ -350,6 +428,7 @@ it("publishes inline under the original review root and excludes other review co
     w.body = "Why?";
     const turn = await h.prepare(event, w);
     if (!turn) throw Error("turn");
+    expect(origins).toEqual(["current message", "issue or PR description", "earlier reply"]);
     expect(w.body).toContain("Relevant line");
     expect(w.body).toContain("+ return count");
     expect(w.body).not.toContain("Other discussion");
@@ -470,24 +549,57 @@ it("leaves prose to the configured read-only triage stage, including untagged fo
       w,
     );
     expect(w.workflow).toBe("conversation.reply");
-    expect(w.body).toContain("running, implement");
-    expect(await h.prepare({ ...f.event, title: "approve" }, f.work("no-vote"))).toBe(false);
+    expect(w.body).toContain("running, stage implement");
+    expect(await h.prepare({ ...f.event, title: "approve" }, f.work("no-vote"))).toMatchObject({
+      mode: "ask",
+    });
     expect(f.actions).toEqual([]);
   } finally {
     f.close();
   }
 });
-it("preserves opt-in boundaries and the explicit run shortcut", async () => {
+it("binds a teammate’s run only for an actor with runs.act_any", async () => {
+  for (const maintainer of [false, true]) {
+    const f = fixture({ dispatch: true, maintainer });
+    try {
+      const h = f.make().handler(f.sender);
+      const original = f.work("a");
+      const first = await h.prepare(f.event, original);
+      if (!first) throw Error("turn");
+      await h.apply(first, original);
+      Object.assign(f.current(), { status: "running", template: { name: "dev.issue-to-pr" } });
+      const work = {
+        ...f.work("b"),
+        workflow: "dev.issue-to-pr",
+        requester: { kind: "user", id: "another" } as const,
+      };
+      const next = await h.prepare(
+        {
+          ...f.event,
+          actor: { identity: { kind: "slack", team: "T01", user: "U0202" }, bot: false },
+          fields: { ...f.event.fields, plain: true },
+        },
+        work,
+      );
+      if (!next) throw Error("turn");
+      expect(next.followUp?.target?.id).toBe(maintainer ? "r1" : undefined);
+      expect(work.requester.id).toBe("another");
+    } finally {
+      f.close();
+    }
+  }
+});
+it("passes prose to the configured workflow without a repository or reserved words", async () => {
   const f = fixture();
   try {
     const h = f.make().handler(f.sender);
-    for (const [title, mode] of [
-      ["Update me on this", "ask"],
-      ["run fix the bug", "run"],
-    ] as const) {
-      const t = await h.prepare({ ...f.event, title: `<@U100> ${title}` }, f.work(title));
-      if (!t) throw Error("turn");
-      expect(t.mode).toBe(mode);
+    for (const title of ["approve", "cancel", "retry", "run fix the bug", "guide the review"]) {
+      const item = f.work(title);
+      delete item.repo;
+      expect(await h.prepare({ ...f.event, title: `<@U100> ${title}` }, item)).toMatchObject({
+        mode: "ask",
+        text: title,
+      });
     }
   } finally {
     f.close();
@@ -868,8 +980,6 @@ for (const channel of ["slack", "github", "inline"] as const) {
         tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-actor" }) },
         fetch: async (url, init) => {
           if (init.method === "POST") return Response.json({ id: 71 });
-          if (url.pathname.endsWith("permission"))
-            return Response.json({ permission: "admin", user: { id: 42 } });
           if (url.pathname.endsWith("issues/7"))
             return Response.json({ number: 7, title: "Paper", pull_request: {} });
           if (url.pathname.endsWith("pulls/7"))
@@ -939,7 +1049,7 @@ for (const channel of ["slack", "github", "inline"] as const) {
               source: { id: "comments", provider: "github", auth: "poll" },
               actor: { bot: false, identity: { kind: "github", login: "alex", id: 42 } },
               target: { repo: "example/test", number: 7, kind: "pull_request" },
-              command: { kind: "reply", tagged: false, text },
+              command: { kind: "reply", tagged: channel === "inline", text },
               deliveryId: "comments:102",
               externalId: "example/test#7",
               title: "Paper",
@@ -953,7 +1063,7 @@ for (const channel of ["slack", "github", "inline"] as const) {
       if (!turn) throw Error("no follow-up");
       expect(work.body).toContain("factory opened PR #7");
       expect(work.body).toContain("2 changed files");
-      expect(work.body).toContain("independent review policy");
+      expect(work.body).toContain("reason policy_denied");
       expect(turn.followUp?.target).toEqual({ id: "r_original", version: "b2" });
       await handler.apply(turn, work);
       const view = f.current();
@@ -968,3 +1078,92 @@ for (const channel of ["slack", "github", "inline"] as const) {
     }
   });
 }
+
+it("binds current and earlier Slack uploads in the same thread, excluding bots and later messages", async () => {
+  const files: string[] = [];
+  const f = fixture({
+    uploads: {
+      bind: (_w, refs) => {
+        for (const r of refs) if ("slack" in r) files.push(r.slack);
+      },
+      inherit: () => {},
+      resolver: () => async () => undefined,
+    },
+    feedback: {
+      thread: async () => ({
+        ok: true,
+        value: [
+          { ts: root, user: "U001", text: "", files: ["F111"], bot: false },
+          { ts: "1700000001.000100", user: "U002", text: "", files: ["F222"], bot: true },
+          { ts: postTs, user: "U001", text: "", files: ["F333"], bot: false },
+        ],
+      }),
+    },
+  });
+  try {
+    const c = f.make();
+    const t = await c
+      .handler(f.sender)
+      .prepare(
+        { ...f.event, fields: { ...f.event.fields, files: ["F444"] } },
+        f.work("attachments"),
+      );
+    expect(t).toBeTruthy();
+    expect(files).toEqual(["F444", "F111"]);
+    const only = { ...msg, subtype: "file_share", text: "", files: [{ id: "F555" }] };
+    expect(threadEvent(only, "T01", opts)).toBeUndefined();
+    expect(threadEvent(only, "T01", { ...opts, attachments: true })?.files).toEqual(["F555"]);
+    expect(
+      threadEvent({ ...only, thread_ts: postTs }, "T01", { ...opts, attachments: true }),
+    ).toBeUndefined();
+  } finally {
+    f.close();
+  }
+});
+
+it("routes prose through the workflow, isolates speakers and distinguishes side questions from answers", async () => {
+  const f = fixture({ dispatch: true });
+  try {
+    const h = f.make().handler(f.sender);
+    const task = (id: string) => ({ ...f.work(id), workflow: "dev.issue-to-pr" });
+    const item = task("initial");
+    const initial = await h.prepare({ ...f.event, title: "<@U100> run an analysis for me" }, item);
+    if (!initial) throw Error("missing request");
+    expect(initial.mode).toBe("ask");
+    expect(item.body).toContain("run an analysis");
+    await h.apply(initial, item);
+    Object.assign(f.current(), {
+      status: "awaiting_input",
+      current: {
+        kind: "question",
+        questionId: "q1",
+        question: "How many parcels?",
+        askedAt: "2023-11-14T22:13:20Z",
+      },
+    });
+    const side = {
+      ...f.event,
+      title: "What units are you using?",
+      fields: { ...f.event.fields, plain: true },
+    };
+    const next = task("second");
+    expect(await h.prepare(side, next)).toMatchObject({
+      mode: "ask",
+      followUp: { target: { id: "r1" } },
+    });
+    expect(next.body).toContain("How many parcels?");
+    const other = task("third");
+    other.requester = { kind: "user", id: "other" };
+    const turn = await h.prepare(
+      { ...side, actor: { bot: false, identity: { kind: "slack", team: "T01", user: "U333" } } },
+      other,
+    );
+    if (!turn) throw Error("missing peer reply");
+    expect(turn.mode).toBe("ask");
+    expect(turn.followUp?.target).toBeUndefined();
+    expect(other.body).not.toContain("How many parcels?");
+    expect(f.actions).toEqual([]);
+  } finally {
+    f.close();
+  }
+});

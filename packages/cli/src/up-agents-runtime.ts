@@ -50,6 +50,7 @@ import {
   teamOptions,
 } from "./up-serve-workers.ts";
 import { runTelemetry } from "./up-telemetry.ts";
+import { threadFiles } from "./up-thread-files.ts";
 import { budgetSnapshot, factoryBudgets } from "./up-wave4-budgets.ts";
 import type { LiveSessions } from "./up-wave4-sessions.ts";
 import { previewRange } from "./up-wave4-wiring.ts";
@@ -371,6 +372,8 @@ export async function startAgentsRuntime(
   const threadWorkflow = env.FACTORY_THREAD_WORKFLOW;
   const chats = threadWorkflow
     ? conversations({
+        ...(env.FACTORY_THREAD_RESULTS === "1" ? { resultsUrl: webBaseUrl } : {}),
+        ...(env.FACTORY_THREAD_ATTACHMENTS === "1" ? { uploads: threadFiles(input.stateDir) } : {}),
         stateDir: input.stateDir,
         now,
         workflow: threadWorkflow,
@@ -379,6 +382,7 @@ export async function startAgentsRuntime(
               actions: {
                 directory,
                 sender: channelCoordinator,
+                ...(pushWiring && { admitsGitHub: pushWiring.admitsGitHub }),
                 webBaseUrl,
                 ...(reviews ? { collectReviews: reviews.pollRun } : {}),
               },

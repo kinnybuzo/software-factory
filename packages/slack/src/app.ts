@@ -48,7 +48,7 @@ import {
 import { type Clock, systemClock } from "./clock.ts";
 import { LINK_CODE_TTL_MS, type LinkCodes } from "./link.ts";
 import type { AckDecision, Envelope } from "./socket.ts";
-import type { MessageRef, SlackApiResult, SlackWebApi } from "./web-api.ts";
+import { type MessageRef, type SlackApiResult, type SlackWebApi, slackFileIds } from "./web-api.ts";
 
 type RequesterDirectory = Pick<DirectoryView, "resolve" | "roles">;
 type IntakeCoordinator = Pick<Coordinator, "recordIntake" | "submitWorkItem">;
@@ -110,7 +110,11 @@ export type SlackAppOptions = {
   teams?: readonly string[];
   intake: SlackIntake;
   /** Only previously admitted threads can deliver non-mention messages. */
-  threads?: { bot: string; bound(team: string, channel: string, root: string): boolean };
+  threads?: {
+    bot: string;
+    attachments?: boolean;
+    bound(team: string, channel: string, root: string): boolean;
+  };
   admissions: PushAdmissionStore;
   coordinator: Pick<Coordinator, "recordIntake" | "submitWorkItem" | "act">;
   /** The directory as it stands now. Called per envelope. */
@@ -201,14 +205,14 @@ export function threadEvent(
   const channel = text(event.channel),
     ts = text(event.ts),
     root = text(event.thread_ts) ?? ts,
-    body = text(event.text);
+    files = options.attachments ? slackFileIds(event.files) : [],
+    body = text(event.text) ?? (files.length ? " " : undefined);
   if (
     !channel ||
-    !/^[CG][A-Z0-9]+$/.test(channel) ||
     !ts ||
     !root ||
-    !/^\d{9,12}\.\d{6}$/.test(ts) ||
-    !/^\d{9,12}\.\d{6}$/.test(root) ||
+    !/^\d+(?:\.\d+)?$/.test(ts) ||
+    !/^\d+(?:\.\d+)?$/.test(root) ||
     !body ||
     event.bot_id ||
     event.app_id ||
@@ -220,9 +224,15 @@ export function threadEvent(
     return;
   const plain = event.type === "message";
   if (plain) {
-    if (ts === root || /<@[UW][A-Z0-9]+>/.test(body) || !options.bound(team, channel, root)) return;
+    if (
+      ts === root ||
+      body.includes(`<@${options.bot}>`) ||
+      /^\s*<@[UW][A-Z0-9]+>/.test(body) ||
+      !options.bound(team, channel, root)
+    )
+      return;
   } else if (event.type !== "app_mention" || !body.includes(`<@${options.bot}>`)) return;
-  return { root, ts, plain };
+  return { root, ts, plain, ...(files.length ? { files } : {}) };
 }
 
 const OUTCOME_RANK = { matched: 3, rejected: 2, duplicate: 1, ignored: 0 } as const;
@@ -327,7 +337,11 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
         continue;
       }
       for (const observation of parsed.observations) {
-        if (thread) Object.assign(observation.fields, thread);
+        if (thread) {
+          Object.assign(observation.fields, thread);
+          if (thread.files && !text(incoming?.text))
+            observation.title = "Inspect the attached files.";
+        }
         const result = await options.intake.recordAndSubmit(
           observation,
           await options.directory(),

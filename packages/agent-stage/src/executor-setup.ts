@@ -1,5 +1,6 @@
 import type { EgressPolicy, Sandbox, SandboxSpec } from "@agentrail/sandbox";
 import type { AgentStageOutcome, BlobStore } from "@agentrail/workflow";
+import { stageAttachments } from "./attachments.ts";
 import { type CommandResult, runCommand } from "./commands.ts";
 import { fail, messageOf, ok, type Step } from "./errors.ts";
 import type { Attempt } from "./executor-attempt.ts";
@@ -129,6 +130,14 @@ export async function run(this: Attempt): Promise<AgentStageOutcome> {
   if (this.reason) return this.stopped();
   if (!setup.ok) return this.failed(setup.error);
 
+  const attachments = request.attachments;
+  if (attachments?.length) {
+    this.setStep("stage attachments");
+    const staged = await this.wait("sandbox_timeout", "stage attachments", () =>
+      stageAttachments(attachments, this.blobs, sandbox),
+    );
+    if (!staged.ok) return this.failed(staged.error);
+  }
   const preview = request.runner.spec.preview;
   if (preview) {
     if (!provider.entry.provider.capabilities().exposedPorts) {

@@ -6,12 +6,13 @@ import type {
   Usage,
 } from "@agentrail/contracts";
 import { type ArtifactManifest, validate, validateRef } from "@agentrail/contracts";
+import { attachmentBytes, attachmentCount, attachmentFormat } from "../attachments.ts";
 import { canonical, gitChangeHash, hashBytes } from "../canonical.ts";
 import { artifactProblem } from "../cel.ts";
 import type { CompiledWorkflow } from "../compile.ts";
 import type { BlobStore, ProducedArtifact, TriageResult } from "../contract.ts";
 import { loopOutput } from "../loop.ts";
-import { checkTaskList, outputOf, TASKS_TYPE } from "../spawn.ts";
+import { checkTaskList, TASKS_TYPE } from "../spawn.ts";
 import { spawnOutputSensitivity } from "../spawn-inputs.ts";
 import {
   currentChange,
@@ -29,7 +30,7 @@ export const restrictedArtifactId = (
   commandKey: string,
   stage: StageInstance,
   slot: RestrictedArtifact["slot"],
-) => "art_" + hashBytes(canonical({ commandKey, stage, slot })).slice(7);
+) => `art_${hashBytes(canonical({ commandKey, stage, slot })).slice(7)}`;
 
 export interface RestrictedArtifactRecorder {
   /** Register the public hash and check derivations in the same transaction. */
@@ -162,7 +163,27 @@ export function invalidOutputs(
   const decls = m.config.definition.spec.artifacts ?? {};
   const names = artifacts.map((a) => a.name);
   if (response && !names.includes(response.name)) return "the review needs a written response";
-  for (const out of stage.outputs) if (!names.includes(out)) return `the stage must submit ${out}`;
+  let count = 0;
+  let produced = 0;
+  for (const out of stage.outputs) {
+    const format = attachmentFormat(decls[out]?.type ?? "");
+    if (format) {
+      count++;
+      const file = artifacts.find((a) => a.name === out);
+      if (file && ++produced > attachmentCount) return "too many supplementary files";
+      if (
+        file &&
+        (file.git ||
+          file.mediaType !== format.mediaType ||
+          !Number.isSafeInteger(file.sizeBytes) ||
+          !file.sizeBytes ||
+          file.sizeBytes < 1 ||
+          file.sizeBytes > attachmentBytes)
+      )
+        return "invalid supplementary file";
+    } else if (!names.includes(out)) return `the stage must submit ${out}`;
+  }
+  if (count && count === stage.outputs.length) return "supplementary files need a primary output";
   for (const a of artifacts) {
     if (a.name === response?.name) {
       if (

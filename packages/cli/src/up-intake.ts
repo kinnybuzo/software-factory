@@ -157,6 +157,7 @@ export function wireIntake(options: IntakeOptions) {
   let started = false;
   return {
     effectors,
+    admitsGitHub: intake.admitsGitHub,
     async start(runtime: IntakeRuntime) {
       if (started) throw Error("Push intake is already started");
       started = true;

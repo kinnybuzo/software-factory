@@ -13,7 +13,11 @@ const route: Route = {
   workflow: "dev.issue-to-pr",
   target: { id: "r_one", version: "v1" },
 };
-const githubRoute: Route = { ...route, identity: { kind: "github", login: "alex", id: 23 } };
+const githubRoute: Route = {
+  ...route,
+  sourceId: "comments",
+  identity: { kind: "github", login: "alex", id: 23 },
+};
 function draft(number: number, runId: string, base: number, head: number) {
   return {
     runId,
@@ -72,8 +76,6 @@ function setup() {
     baseUrl: "https://api.example.com",
     tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-draft" }) },
     fetch: async (url, init) => {
-      if (url.pathname.endsWith("permission"))
-        return Response.json({ permission: "write", user: { id: flags.renamed ? 99 : 23 } });
       if (url.pathname.includes("/git/trees/")) {
         const n = Number(url.pathname.at(-1));
         const tree = [
@@ -116,6 +118,8 @@ function setup() {
     github,
     login,
     webBaseUrl: "https://factory.invalid",
+    admitsGitHub: async (source, name, actor) =>
+      source === "comments" && name === repo && actor.id === (flags.renamed ? 99 : 23),
     directory: async () =>
       ({ mode: "team", canActAs: () => flags.allowed }) as unknown as DirectoryView,
     restricted: async () => flags.restricted,
@@ -148,13 +152,16 @@ describe("thread actions", () => {
       });
     const valid = { action: "retry", message: "Try again", pull: 7 };
     expect(await parse(valid)).toEqual(valid);
+    expect(await parse({ ...valid, repo: "elsewhere" })).toEqual(valid);
+    const answer = { action: "answer", message: "a".repeat(8000) };
+    expect(await parse(answer)).toEqual({ ...answer, pull: 0 });
     for (const data of [
       null,
       "retry",
       { ...valid, action: "decide" },
       { ...valid, pull: -1 },
-      { ...valid, repo: "elsewhere" },
-      { ...valid, message: "a".repeat(3500) },
+
+      { ...valid, message: "a".repeat(65536) },
     ])
       expect(await parse(data)).toBeUndefined();
   });
@@ -216,6 +223,7 @@ describe("thread actions", () => {
       requester,
       repo,
     });
+    expect(tasks[0]?.body).toContain(turn.workItem.body);
     expect(tasks[0]?.body).toContain(sha(2));
     expect(tasks[0]?.body).not.toContain("evil instructions");
     expect(writes).toEqual([]);
@@ -236,4 +244,29 @@ describe("thread actions", () => {
     original.runId = "wrong";
     expect(threadPull(original)).toBeUndefined();
   });
+});
+
+it("uses the exact authenticated reply only while the same question is outstanding", async () => {
+  const { original, turn, writes, service } = setup();
+  const action = { action: "clarify", message: "model paraphrase", pull: 7 } as const;
+  const bound = { ...route, request: "Use millimetres" };
+  expect(await service.execute(turn, bound, action)).toMatchObject({ refused: true });
+  Object.assign(original, {
+    current: { kind: "question", questionId: "q1", question: "Which units?" },
+  });
+  expect((await service.execute(turn, bound, action)).refused).toBeUndefined();
+  expect(writes).toEqual(["r_one answer thread:r_turn"]);
+});
+
+it("accepts guidance after ordinary progress but never retargets a stale cancellation", async () => {
+  const { service, turn, original, writes } = setup();
+  original.lastEventId = "advanced";
+  original.status = "running";
+  const message = { message: "Keep the API stable", pull: 7 };
+  await service.execute(turn, route, { action: "guide", ...message });
+  expect(await service.execute(turn, route, { action: "cancel", ...message })).toMatchObject({
+    refused: true,
+  });
+  await service.execute(turn, route, { action: "retry", ...message });
+  expect(writes).toEqual(["r_one guide thread:r_turn", "r_one retry thread:r_turn"]);
 });

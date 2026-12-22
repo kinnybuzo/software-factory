@@ -10,13 +10,21 @@ import type {
 } from "@agentrail/workflow";
 import { pullNumberOf } from "@agentrail/workflow";
 
+import type { ThreadFiles } from "./up-thread-files.ts";
+
 export type ThreadActions = {
   directory: () => Promise<DirectoryView>;
   sender: Pick<Coordinator, "act" | "submitWorkItem">;
   webBaseUrl: string;
+  admitsGitHub?: (
+    source: string,
+    repo: string,
+    actor: Extract<Identity, { kind: "github" }>,
+  ) => Promise<boolean>;
   collectReviews?: (runId: string) => Promise<number>;
 };
 type Services = ThreadActions & {
+  uploads?: ThreadFiles;
   github: GitHubClient;
   login: string;
   runs: Pick<WorkflowEngine, "view">;
@@ -25,12 +33,16 @@ type Services = ThreadActions & {
 export type Route = {
   identity: Identity;
   workflow: string;
+  sourceId?: string;
+  request?: string;
   target?: { id: string; version: string };
 };
 export type Receipt = { message: string; refused?: boolean; child?: string; replace?: boolean };
 
 const actions = [
   "answer",
+  "blocked",
+  "clarify",
   "guide",
   "retry",
   "change",
@@ -46,25 +58,24 @@ export async function readIntent(
   blobs: Pick<BlobStore, "get">,
 ): Promise<Intent | undefined> {
   const a = v.artifacts.intent;
-  if (a?.type !== "meta/thread_action" || a.sensitivity === "restricted" || a.sizeBytes > 16384)
+  if (a?.type !== "meta/thread_action" || a.sensitivity === "restricted" || a.sizeBytes > 65536)
     return;
   const data = await blobs.get(a.hash);
-  if (!data || data.content.length > 16384) return;
+  if (!data || data.content.length > 65536) return;
   try {
     const i = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data.content));
     if (
       !i ||
       typeof i !== "object" ||
-      Object.keys(i).length !== 3 ||
+      Array.isArray(i) ||
       !actions.includes(i.action) ||
       typeof i.message !== "string" ||
       !i.message.trim() ||
-      i.message.length > 3400 ||
-      !Number.isSafeInteger(i.pull) ||
+      !Number.isSafeInteger(i.pull ?? 0) ||
       i.pull < 0
     )
       return;
-    return { action: i.action, message: i.message.trim(), pull: i.pull };
+    return { action: i.action, message: i.message.trim(), pull: i.pull ?? 0 };
   } catch {
     return;
   }
@@ -73,44 +84,45 @@ export async function readIntent(
 const stopped = (message: string): Receipt => ({ message, refused: true });
 const changed = "The linked run or PR has changed. Please check its current state and ask again.";
 const denied = "I couldn't verify permission for this operation. No action was dispatched.";
-const sameRequester = (v: RunView, who: Principal, repo: string) =>
-  v.workItem.repo === repo &&
-  v.workItem.requester.kind === "user" &&
-  v.workItem.requester.id === who.id;
-
 export function threadActions(o: Services) {
   const pulls = threadPulls(o.github, o.login);
-  async function allowed(route: Route, who: Principal, repo: string, create = false) {
+  // Coordinator actions authorize their own actor. Submissions and direct forge writes
+  // also need a fresh directory check because they happen outside that transaction.
+  async function allowed(
+    route: Route,
+    who: Principal,
+    repo: string,
+    action: Intent["action"],
+    target?: RunView,
+  ) {
     const proof = route.identity;
-    if (who.kind !== "user" || !(proof.kind === "slack" || proof.kind === "github")) return false;
-    if (proof.kind === "github") {
-      if (!proof.id) return false;
-      const r = await o.github.request(
-        `repos/${repo}/collaborators/${encodeURIComponent(proof.login)}/permission`,
-        (v) => v as { permission?: string; user?: { id?: number } },
-      );
-      if (
-        !r.ok ||
-        r.value?.user?.id !== proof.id ||
-        !["write", "admin", "maintain"].includes(r.value.permission ?? "")
-      )
-        return false;
-    }
+    if (who.kind !== "user" || (proof.kind !== "slack" && proof.kind !== "github")) return false;
+    if (
+      proof.kind === "github" &&
+      !(route.sourceId && proof.id && (await o.admitsGitHub?.(route.sourceId, repo, proof)))
+    )
+      return false;
+    // These operations go directly to Coordinator.act, which checks the actor in the transaction.
+    if (action === "guide" || action === "retry" || action === "cancel") return true;
     const directory = await o.directory();
+    if (directory.mode !== "team" || !directory.canActAs) return false;
+    if (action === "change" || action === "replace") {
+      if (!directory.canActAs(proof, who, "work_items.create")) return false;
+      if (action === "change") return true;
+    }
     return (
-      directory.mode === "team" &&
-      !!directory.canActAs?.(proof, who, create ? "work_items.create" : "runs.act_own", {
-        requester: who,
-      })
+      !!target &&
+      (directory.canActAs(proof, who, "runs.act_any") ||
+        directory.canActAs(proof, who, "runs.act_own", { requester: target.workItem.requester }))
     );
   }
-  async function current(route: Route, who: Principal, repo: string) {
+  async function current(route: Route, repo: string, pinned = true) {
     if (!route.target) return;
     const v = await o.runs.view(route.target.id);
     if (
       !v ||
-      v.lastEventId !== route.target.version ||
-      !sameRequester(v, who, repo) ||
+      v.workItem.repo !== repo ||
+      (pinned && v.lastEventId !== route.target.version) ||
       (await o.restricted(v.runId))
     )
       return;
@@ -123,17 +135,32 @@ export function threadActions(o: Services) {
 
   // The classifier can select only an operation. All arguments, targets, credentials and
   // deduplication keys come from the authenticated intake record and original run.
-  async function execute(v: RunView, route: Route, intent: Intent): Promise<Receipt> {
+  async function execute(v: RunView, route: Route | undefined, intent: Intent): Promise<Receipt> {
     const { action, pull } = intent;
     const { repo, requester: who, body, title, labels } = v.workItem;
-    if (v.status !== "succeeded" || !repo || (await o.restricted(v.runId))) return stopped(denied);
+    if (v.status !== "succeeded" || (await o.restricted(v.runId))) return stopped(denied);
     if (action === "answer") return { message: intent.message };
-    const target = await current(route, who, repo);
+    if (action === "blocked") return stopped(intent.message);
+    if (!route || !repo) return stopped("Which run do you mean? Please reply on its thread.");
+    const pinnedVersion = ["clarify", "cancel", "close", "reopen", "replace"].includes(action);
+    const target = await current(route, repo, pinnedVersion);
     if ((route.target && !target) || pull !== (target ? (pullNumberOf(target) ?? 0) : 0))
       return stopped(changed);
-    if (!(await allowed(route, who, repo, action === "change" || action === "replace")))
-      return stopped(denied);
+    if (!(await allowed(route, who, repo, action, target))) return stopped(denied);
     const key = `thread:${v.runId}`;
+    if (action === "clarify") {
+      if (target?.current.kind !== "question" || !route.request) return stopped(changed);
+      o.uploads?.inherit(v.workItem, key, target.workItem.id);
+      const reply = await o.sender.act(
+        target.runId,
+        { kind: "answer", questionId: target.current.questionId, text: route.request },
+        who,
+        key,
+        via(route),
+      );
+      if (!reply.ok) return stopped(reply.error.message);
+      return { message: "I passed your answer to the waiting run." };
+    }
     if (action === "merge") {
       if (!target) return stopped("Which change should I check? Please reply on the pull request.");
       // Only collect real forge reviews. The workflow still owns the merge and all gates.
@@ -141,39 +168,23 @@ export function threadActions(o: Services) {
       const now = await o.runs.view(target.runId);
       if (!now || (await o.restricted(now.runId))) return stopped(changed);
       if (now.merged) return { message: "The workflow has already merged this change." };
-      if (now.status === "blocked")
-        return stopped(
-          `The run is blocked (${now.reason}). Resolve that block before the workflow can merge.`,
-        );
-      if (now.current.kind === "approval")
-        return stopped(
-          "An approval is still pending. The workflow will continue when the required reviewers approve the current version.",
-        );
-      return {
-        message: `The run is ${now.status}. The workflow will handle the merge after its checks and approvals pass.`,
-      };
+      if (now.status === "blocked") return stopped(`The run is blocked (${now.reason}).`);
+      if (now.current.kind === "approval") return stopped("An approval is still pending.");
+      return { message: `Current run status: ${now.status}.` };
     }
     const pinned = target && threadPull(target);
     if (action === "change" || action === "replace") {
       if (action === "replace" && (!pinned || (await pulls.read(pinned))?.state !== "open"))
         return stopped(changed);
       const replay = action === "replace" && pinned;
-      const source = v.workItem.source;
-      const instructions = replay
-        ? "Recreate the exact existing change from PR #" +
-          replay.number +
-          " on the current default branch. Use git fetch --no-tags origin " +
-          replay.headSha +
-          " and git diff --binary " +
-          replay.baseSha +
-          " " +
-          replay.headSha +
-          " | git apply --index in the sandbox. Preserve every changed file exactly. Run the normal checks. Stop and ask if the patch conflicts. The factory manages the PRs and review."
-        : (body ?? title);
+      const request = body ?? title;
+      if (!replay) o.uploads?.inherit(v.workItem, key);
       const submitted = await o.sender.submitWorkItem({
-        source: { ...source, deliveryId: key },
+        source: { ...v.workItem.source, deliveryId: key },
         title: replay && target ? target.workItem.title : title,
-        body: instructions,
+        body: replay
+          ? `Replacement source: PR #${replay.number}, base ${replay.baseSha}, head ${replay.headSha}\n\n${request}`
+          : request,
         requester: who,
         repo,
         ...(labels ? { labels } : {}),
@@ -184,9 +195,7 @@ export function threadActions(o: Services) {
         return stopped(`The workflow declined the request (${submitted.error.code}).`);
       return {
         message: replay
-          ? "I started a fresh run. I'll keep #" +
-            pull +
-            " open until the replacement passes checks, matches the original change and reaches review."
+          ? `I started a replacement. #${pull} stays open until the same change reaches review.`
           : "I started the coding workflow.",
         child: submitted.value.runId,
         ...(replay ? { replace: true } : {}),
@@ -202,7 +211,8 @@ export function threadActions(o: Services) {
       const ok = await pulls.setState(
         pinned,
         action === "close" ? "closed" : "open",
-        async () => !!(await current(route, who, repo)) && (await allowed(route, who, repo)),
+        async () =>
+          !!(await current(route, repo)) && (await allowed(route, who, repo, action, target)),
       );
       return ok
         ? { message: `Draft #${pull}${action === "close" ? " is closed." : " is open."}` }
@@ -212,9 +222,7 @@ export function threadActions(o: Services) {
       action === "guide"
         ? {
             kind: action,
-            message: (body?.split("\n\nFactory snapshot:")[0] ?? title)
-              .replace(/^Current request:\n/, "")
-              .slice(0, 4000),
+            message: route.request ?? title,
             ...(target.status === "running" ? { live: "next_turn" as const } : {}),
           }
         : { kind: action };
@@ -222,18 +230,17 @@ export function threadActions(o: Services) {
     if (!r.ok)
       return stopped(`AgentRail declined the action (${r.error.code}). ${r.error.message}`);
     return {
-      message:
-        action === "retry"
-          ? "The retry was accepted. The same policy and checks still apply."
-          : action === "cancel"
-            ? "AgentRail canceled the run."
-            : "AgentRail accepted your guidance.",
+      message: {
+        retry: "The retry was accepted.",
+        cancel: "AgentRail canceled the run.",
+        guide: "AgentRail accepted your guidance.",
+      }[action],
     };
   }
 
   async function retire(next: RunView, route: Route): Promise<Receipt> {
     const { requester: who, repo } = next.workItem;
-    const old = repo && (await current(route, who, repo));
+    const old = repo && (await current(route, repo));
     const before = old && threadPull(old);
     const after = threadPull(next);
     if (
@@ -255,9 +262,9 @@ export function threadActions(o: Services) {
       const live = await o.runs.view(next.runId);
       return (
         live?.lastEventId === next.lastEventId &&
-        !!(await current(route, who, repo)) &&
+        !!(await current(route, repo)) &&
         !(await o.restricted(next.runId)) &&
-        (await allowed(route, who, repo))
+        (await allowed(route, who, repo, "close", old))
       );
     });
     if (!closed) return stopped(changed);
@@ -268,15 +275,8 @@ export function threadActions(o: Services) {
       `supersede:${next.runId}`,
       via(route),
     );
-    return {
-      message:
-        "Verified the same change in #" +
-        after.number +
-        " and closed #" +
-        before.number +
-        ". A fresh review is required." +
-        (canceled.ok ? "" : " The earlier run still needs attention."),
-    };
+    const message = `Verified the same change in #${after.number} and closed #${before.number}. A fresh review is required.`;
+    return { message: canceled.ok ? message : `${message} The earlier run still needs attention.` };
   }
   return { execute, retire };
 }

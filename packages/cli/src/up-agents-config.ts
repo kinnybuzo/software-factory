@@ -214,6 +214,16 @@ export async function loadAgentsConfig(
       ? planServeWorkers(args, input.stateDir, input.cwd ?? process.cwd(), rt.serveWorkers)
       : undefined);
 
+  const conversation = env.FACTORY_THREAD_WORKFLOW;
+  if (conversation && !factory.workflows.some((w) => w.pin.name === conversation))
+    fail(`FACTORY_THREAD_WORKFLOW names an unknown workflow: ${conversation}`);
+  if (conversation && integrations.slack && !env.FACTORY_SLACK_BOT_USER_ID)
+    warn(
+      "Slack thread replies require FACTORY_SLACK_BOT_USER_ID. Native Slack commands remain available.",
+    );
+  if (env.FACTORY_THREAD_ACTIONS === "1" && (!plan || !conversation))
+    warn("Thread actions require a team coordinator and FACTORY_THREAD_WORKFLOW.");
+
   // 2. Where agents may run.
   const sandboxes = agentSandboxes({
     devLocal: args.devUnsafeLocalSandbox === true,

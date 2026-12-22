@@ -136,7 +136,15 @@ describe("GitHub comment polling", () => {
     const dir = mkdtempSync(join(tmpdir(), "intake-inline-"));
     try {
       const later = new Date(Date.parse(comment.created_at) + 1000).toISOString();
-      const rows = ["delayed", "edited", "mismatch", "command", "missing"].map((node_id, i) => ({
+      const rows = [
+        "delayed",
+        "immediate",
+        "edited",
+        "mismatch",
+        "command",
+        "missing",
+        "draft",
+      ].map((node_id, i) => ({
         ...comment,
         id: 1235 + i,
         node_id,
@@ -172,7 +180,8 @@ describe("GitHub comment polling", () => {
                 body: id === "mismatch" ? "Different text" : "How many boxes?",
                 createdAt: comment.created_at,
                 updatedAt: later,
-                publishedAt: later,
+                publishedAt:
+                  id === "draft" ? null : id === "immediate" ? comment.created_at : later,
                 lastEditedAt: id === "edited" ? later : null,
               },
             },
@@ -184,9 +193,11 @@ describe("GitHub comment polling", () => {
         },
       });
       expect((await poller.poll()).ok).toBe(true);
-      expect(calls).toEqual(["delayed", "edited", "mismatch", "missing"]);
+      expect(calls).toEqual(["delayed", "immediate", "edited", "mismatch", "missing", "draft"]);
       expect(observed.map((c) => c.command.kind)).toEqual([
         "reply",
+        "reply",
+        "ignored",
         "ignored",
         "ignored",
         "ignored",

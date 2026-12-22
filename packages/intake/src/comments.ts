@@ -26,7 +26,6 @@ export function githubCommentPermission(get: Get): GitHubCommentPermission {
 export type GitHubCommentPollOptions = Connection &
   GitHubCommentOptions & {
     sourceId: string;
-    inline?: boolean;
     repo: string;
     cursorPath: string;
     /** Match the source's maximum age. Defaults to one day. */
@@ -241,7 +240,11 @@ export function createGitHubCommentPoller(options: GitHubCommentPollOptions) {
                   node.body === comment.body &&
                   node.lastEditedAt === null &&
                   node.createdAt === comment.created_at &&
-                  node.publishedAt === comment.updated_at &&
+                  // An inline reply can publish at creation and then receive a
+                  // metadata-only update. Require a published, unedited revision
+                  // with the same body and REST timestamps in either case.
+                  (node.publishedAt === comment.created_at ||
+                    node.publishedAt === comment.updated_at) &&
                   node.updatedAt === comment.updated_at
                 ) {
                   observation.command = parsed;

@@ -214,6 +214,12 @@ class ExecutorAttempt extends Attempt {
       branch: branchName(request),
     });
     if (!checked.ok) return checked;
+    // Don't publish files planted by a checkout before the agent ran.
+    if (this.outputs.some((o) => o.kind === "attachment")) {
+      const tracked = await boundedGit(["ls-files", "--", ".factory-out"]);
+      if (tracked.code !== 0 || tracked.stdout)
+        return fail("invalid_request", "Repository tracks the reserved output directory", false);
+    }
     this.checkedOut = checked.value;
     return ok(env);
   }
@@ -252,7 +258,9 @@ class ExecutorAttempt extends Attempt {
       ...(model ? { model } : {}),
       modelProxy: { baseUrl: modelBaseUrl(kind, modelProxyUrl, selector) },
       permissions: permissionPolicy(request.agent.meta, request.permissions),
-      isolation: layout.isolation,
+      isolation: request.attachments?.some((file) => "hash" in file)
+        ? { ...layout.isolation, inputDir: `${this.root}/inputs` }
+        : layout.isolation,
       limits,
       ...(deps.priceTable ? { priceTable: deps.priceTable } : {}),
     });

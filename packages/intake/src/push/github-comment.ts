@@ -12,6 +12,7 @@ const maxFutureMs = 300_000;
 export type GitHubCommentOptions = {
   /** Replaces /factory. A configured bot mention is also accepted. */
   conversations?: boolean;
+  inline?: boolean;
   prefix?: string;
   botLogin?: string;
 };
@@ -54,15 +55,31 @@ function commandPrefixes({ prefix = "/factory", botLogin }: GitHubCommentOptions
 
 export function githubCommentCommandParser(options: GitHubCommentOptions) {
   const prefixes = commandPrefixes(options);
+  function discussion(text: string, trigger?: string): ParsedGitHubComment {
+    const mentions = prefixes.slice(1);
+    const bodyText = text.replace(/^(?:>[^\n]*(?:\n|$)\s*)+/, "").trim();
+    const visible = bodyText.replace(
+      /<!--[\s\S]*?(?:-->|$)|\x60{3}[\s\S]*?(?:\x60{3}|$)|~~~[\s\S]*?(?:~~~|$)|\x60[^\x60\n]*\x60/g,
+      " ",
+    );
+    const addressed = visible.match(/(?:^|\s)@[\w-]+(?:\[bot\])?(?=\s|[,:.!?]|$)/gi) ?? [];
+    const tagged = addressed.some((m) => mentions.includes(m.trim().toLowerCase()));
+    if (!visible.trim() || bodyText.startsWith("/") || (!tagged && bodyText.startsWith("@")))
+      return { kind: "ignored", reason: "not_a_command" };
+    const question =
+      trigger && mentions.includes(trigger) ? bodyText.slice(trigger.length).trim() : bodyText;
+    return question
+      ? { kind: "reply", tagged, text: redact(question) }
+      : { kind: "ignored", reason: "not_a_command" };
+  }
   return (body: string): ParsedGitHubComment => {
     const text = body.trimStart();
     const head = /^(\S+)(?:[^\S\r\n]+(\S+))?/.exec(text);
     const trigger = head?.[1]?.toLowerCase();
-    if (!head || !trigger || !prefixes.includes(trigger)) {
-      if (options.conversations && text && !/^([/@>`]|~~~|<!--)/.test(text))
-        return { kind: "reply", tagged: false, text: redact(text).slice(0, 4000) };
-      return { kind: "ignored", reason: "not_a_command" };
-    }
+    const prose = options.conversations && trigger !== prefixes[0];
+    if (prose && options.inline) return discussion(text, trigger);
+    if (!head || !trigger || !prefixes.includes(trigger))
+      return prose ? discussion(text, trigger) : { kind: "ignored", reason: "not_a_command" };
     const args = redact(text.slice(head[0].length).trim());
     const command = head[2]?.toLowerCase();
     switch (command) {
@@ -80,21 +97,14 @@ export function githubCommentCommandParser(options: GitHubCommentOptions) {
         };
       case "retry":
       case "cancel":
-        // Preserve the native shortcut while letting an addressed sentence go to triage.
         if (!args) return { kind: command };
-        if (options.conversations && trigger.startsWith("@"))
-          return {
-            kind: "reply",
-            tagged: true,
-            text: redact(text.slice(trigger.length).trim()).slice(0, 4000),
-          };
-        return { kind: "rejected", reason: "unexpected_arguments" };
+        return prose
+          ? discussion(text, trigger)
+          : { kind: "rejected", reason: "unexpected_arguments" };
       default:
-        if (options.conversations && (command === "ask" || trigger.startsWith("@"))) {
-          const question = command === "ask" ? args : redact(text.slice(trigger.length).trim());
-          if (question) return { kind: "reply", tagged: true, text: question.slice(0, 4000) };
-        }
-        return { kind: "rejected", reason: "unknown_command" };
+        if (options.conversations && command === "ask" && args)
+          return { kind: "reply", tagged: true, text: args };
+        return prose ? discussion(text, trigger) : { kind: "rejected", reason: "unknown_command" };
     }
   };
 }
