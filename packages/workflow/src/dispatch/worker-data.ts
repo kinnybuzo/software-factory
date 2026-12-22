@@ -58,6 +58,9 @@ export function leaseBlobs(context: DispatchContext) {
       if (!rec.ok) return rec;
       if (!requestBlobs(rec.value.request).has(hash))
         return refuse("not_allowed", "The lease's request doesn't name that blob.");
+      const inputs = context.options.requestOptions?.attachmentStore;
+      if (inputs && rec.value.request.attachments?.some((f) => "hash" in f && f.hash === hash))
+        return ok(await inputs.get(hash));
       return ok(await engine.options.blobs.get(hash));
     },
     /**

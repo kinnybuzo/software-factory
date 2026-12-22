@@ -19,6 +19,7 @@ import {
 } from "@agentrail/notify";
 import type { PolicyBook, ReadModelSource } from "@agentrail/server";
 import {
+  type ApprovalLookup,
   createSlackApp,
   createSocketModeClient,
   runUrl,
@@ -49,6 +50,7 @@ export type PeopleOptions = {
   transport: NotificationTransport;
   slack?: {
     team: string;
+    threads?: NonNullable<Parameters<typeof createSlackApp>[0]["threads"]>;
     appToken: string;
     botToken: string;
     intake: PushIntakeOptions;
@@ -68,9 +70,21 @@ export type PeopleOptions = {
   onWarning: (message: string) => void;
 };
 
+/** Interactions, DMs and thread cards must all use the same live Inbox projection. */
+export function approvalLookup(source: PeopleOptions["source"]): ApprovalLookup {
+  return async (run, id) => {
+    await source.sync?.();
+    return (await source.inbox()).find(
+      (i): i is ApprovalInboxItem =>
+        i.kind === "approval" && i.run.id === run && i.approval.approvalId === id,
+    );
+  };
+}
+
 /** Construct after coordinator admission. Start once listeners are ready and await stop before releasing the store. */
 export async function wirePeople(options: PeopleOptions) {
   const { stateDir, source, transport, slack } = options;
+  const approvals = approvalLookup(source);
   const now = options.now ?? Date.now;
   const vapid = options.push && (await createVapidSigner(options.push));
   const push: PeoplePush | undefined = vapid && {
@@ -113,6 +127,7 @@ export async function wirePeople(options: PeopleOptions) {
     const app = createSlackApp({
       sources: sources.map((s) => s.id as string),
       teams: [config.team],
+      ...(config.threads ? { threads: config.threads } : {}),
       clock: { ...systemClock, now },
       intake: intake.value,
       admissions,
@@ -127,14 +142,7 @@ export async function wirePeople(options: PeopleOptions) {
       web,
       webBaseUrl: options.webBaseUrl,
       onError: options.onWarning,
-      async approvals(run, id) {
-        await source.sync?.();
-        const items = await source.inbox();
-        return items.find(
-          (i): i is ApprovalInboxItem =>
-            i.kind === "approval" && i.run.id === run && i.approval.approvalId === id,
-        );
-      },
+      approvals,
       async outcomes(run, id) {
         await source.sync?.();
         return (await source.getRun(run))?.approvals?.find((a) => a.approvalId === id);
@@ -204,7 +212,7 @@ export async function wirePeople(options: PeopleOptions) {
             return channel.web.openDm(identity.user);
           },
           lookup: channel.web.findMessage,
-          post({ item, notification }, conversation, key) {
+          async post({ item, notification }, conversation, key) {
             if (notification.ref) {
               return item.kind === "approval"
                 ? channel.app.postApproval(conversation, item, key, {
@@ -217,13 +225,20 @@ export async function wirePeople(options: PeopleOptions) {
                     text: `Restricted Inbox item: ${notification.ref}`,
                   });
             }
-            return item.kind === "approval"
-              ? channel.app.postApproval(conversation, item, key)
-              : channel.web.postMessage({
-                  channel: conversation,
-                  deliveryKey: key,
-                  text: `Your factory Inbox has a ${item.kind.replaceAll("_", " ")} item: ${runUrl(options.webBaseUrl, item.run.id)}`,
-                });
+            if (item.kind === "approval") {
+              // The outbox replays events without reading blobs. Use the current Inbox title
+              // for this exact approval, retaining the queued bindings and delivery key.
+              if (slack.threads && item.workItem.sourceType?.startsWith("slack.")) {
+                const current = await approvals(item.run.id, item.approval.approvalId);
+                if (current) item = { ...item, title: current.title };
+              }
+              return channel.app.postApproval(conversation, item, key);
+            }
+            return channel.web.postMessage({
+              channel: conversation,
+              deliveryKey: key,
+              text: `Your factory Inbox has a ${item.kind.replaceAll("_", " ")} item: ${runUrl(options.webBaseUrl, item.run.id)}`,
+            });
           },
           recordVote: (vote) => submitSlackVote(options.coordinator, vote),
           updateVote: channel.app.refreshApproval,

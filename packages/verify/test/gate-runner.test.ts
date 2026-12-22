@@ -700,6 +700,13 @@ describe("createAgentCheckPublisher", () => {
           },
         },
       }),
+      ...(["transcript", "control_transcript"] as const).map(
+        (slot) =>
+          ({
+            ...envelope("artifact.recorded", { runId: RUN, slot }),
+            typeVersion: 2,
+          }) as FactoryEvent,
+      ),
       ...h.recorded.map((r) => envelope(r.type, r.payload)),
     ];
     const fake = await createFakeGitHub({ repos: [{ slug: SLUG, checks: [] }] });
@@ -731,6 +738,15 @@ describe("createAgentCheckPublisher", () => {
         }),
       );
       expect(agentRunFacts(events).pull).toEqual(pull);
+      const newer = [
+        ...events,
+        {
+          ...envelope("artifact.recorded", { runId: RUN, kind: "git/change" }),
+          typeVersion: 2,
+        } as FactoryEvent,
+      ];
+      expect(agentRunFacts(newer).current).toBeUndefined();
+      expect(agentRunFacts(newer).pass).toBeUndefined();
       expect(await publisher.publish(RUN, {}, signal)).toEqual({
         ok: true,
         value: { checkRunId: 1 },

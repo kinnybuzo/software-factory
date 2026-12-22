@@ -82,6 +82,12 @@ export async function ineligibleFor(
 ) {
   const { engine } = context;
   if (!(await engine.loadConfig(view.configDigest))) return "Run configuration is unavailable.";
+  if (
+    !grant.trusted &&
+    !hello.attachments &&
+    context.options.requestOptions?.hasAttachments?.(view.workItem)
+  )
+    return "The run has attachments and requires an input-capable worker.";
   const said = { hello, pools: offeredPools(hello, grant) };
   const attempts = agentAttempts(view);
   if (attempts.length === 0) {

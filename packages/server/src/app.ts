@@ -310,6 +310,37 @@ export function createApp(options: AppOptions) {
 
   /** The built web app's files. They hold no factory data. */
   async function webApp(c: Context<ServerEnv>) {
+    // A cross-site link cannot send a Strict session cookie. Serve a data-free page
+    // that requests the bytes from the existing authenticated, retention-aware API.
+    const resultPage =
+      /^\/results\/(sha256:[a-f0-9]{64})\/([a-z][a-z0-9_]{0,62}\.(png|jpeg|mp4|webm|txt|md|csv))$/.exec(
+        c.req.path,
+      );
+    if (resultPage) {
+      const [, hash, filename, extension] = resultPage;
+      const src = API_ROUTES.blob.replace(":hash", hash as string);
+      const preview =
+        extension === "png" || extension === "jpeg"
+          ? `<img style="max-width:100%" alt="Screenshot" src="${src}">`
+          : extension === "mp4" || extension === "webm"
+            ? `<video controls playsinline style="max-width:100%" src="${src}"></video>`
+            : "";
+      return c.html(
+        '<!doctype html><meta name="viewport" content="width=device-width"><title>AgentRail result</title>' +
+          '<main style="font:1rem system-ui;max-width:76rem;margin:3rem auto"><h1>' +
+          filename +
+          "</h1>" +
+          preview +
+          '<p><a download="' +
+          filename +
+          '" href="' +
+          src +
+          '">Download file</a> · <a href="/">Open AgentRail</a></p>' +
+          "<p>Use a signed-in factory session. Expired files are unavailable.</p></main>",
+        200,
+        { "cache-control": "no-store" },
+      );
+    }
     if (!options.webDir)
       return c.html(notBuiltPage(undefined), 404, { "cache-control": "no-cache" });
     // The raw (still percent-encoded) path: serveStatic decodes it exactly once.
@@ -1057,7 +1088,10 @@ export function createApp(options: AppOptions) {
       );
       res.headers.set("content-security-policy", "sandbox");
       if (res.ok)
-        res.headers.set("content-type", blobMediaType(res.headers.get("content-type") ?? ""));
+        res.headers.set(
+          "content-type",
+          blobMediaType(res.headers.get("content-type") ?? "", source.attachmentType?.(hash)),
+        );
       if (head) res.headers.set(HEAD_HEADER, head);
       return res;
     };
@@ -1094,7 +1128,7 @@ export function createApp(options: AppOptions) {
     const after = await refusal();
     if (after) return after;
     const headers = new Headers({
-      "content-type": blobMediaType(blob.mediaType),
+      "content-type": blobMediaType(blob.mediaType, source.attachmentType?.(hash)),
       "content-security-policy": "sandbox",
     });
     if (head) headers.set(HEAD_HEADER, head);
@@ -1410,7 +1444,12 @@ export function isTimestamp(value: string): boolean {
 const BLOB_MEDIA_TYPE =
   /^(?:text\/(?:plain|markdown)|application\/json)(?: *; *charset=(?:utf-8|us-ascii))?$/i;
 
-function blobMediaType(mediaType: string): string {
+function blobMediaType(mediaType: string, type?: string): string {
+  if (
+    type === `attachment/${mediaType.split("/")[1]}` &&
+    ["video/mp4", "video/webm", "image/png", "image/jpeg"].includes(mediaType)
+  )
+    return mediaType;
   return BLOB_MEDIA_TYPE.test(mediaType) ? mediaType : "text/plain; charset=utf-8";
 }
 

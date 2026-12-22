@@ -125,6 +125,7 @@ export function claudeCodeProtocol(options: ClaudeCodeProtocolOptions = {}): Exe
       const iso = spec.isolation;
       if (iso?.mcpConfigPath) args.push("--strict-mcp-config", "--mcp-config", iso.mcpConfigPath);
       if (iso?.configDir) args.push("--setting-sources", "user");
+      if (iso?.inputDir) args.push("--add-dir", iso.inputDir);
       for (const dir of iso?.pluginDirs ?? []) args.push("--plugin-dir", dir);
       if (resumeSessionId) args.push("--resume", resumeSessionId);
 
@@ -310,7 +311,7 @@ export function opencodeProtocol(options: OpenCodeProtocolOptions = {}): ExecPro
       const inlineConfig: Record<string, unknown> = {
         autoupdate: false,
         share: "disabled",
-        permission: opencodePermissionConfig(spec.permissions),
+        permission: opencodePermissionConfig(spec.permissions, spec.isolation?.inputDir),
       };
       if (spec.modelProxy) {
         const providerConfig: Record<string, unknown> = {
@@ -495,6 +496,7 @@ function normalizeOpenCodeTool(name: string): string {
  */
 function opencodePermissionConfig(
   policy: PermissionPolicy,
+  inputDir?: string,
 ): Record<string, "allow" | "deny" | Record<string, "allow" | "deny">> {
   const config: Record<string, "allow" | "deny" | Record<string, "allow" | "deny">> = {
     "*": policy.mode === "allowlist" ? "deny" : "allow",
@@ -519,9 +521,51 @@ function opencodePermissionConfig(
 
   if (policy.mode === "allowlist") {
     for (const rule of policy.allowTools) applyRule(rule, "allow");
+    // Staged files are siblings of the checkout. Tool rules (including
+    // explicit denials below) still govern operations on this directory.
+    if (
+      inputDir &&
+      !config.external_directory &&
+      !/[*?]/.test(inputDir) &&
+      !policy.denyTools.some(
+        (rule) => normalizeOpenCodeTool(parseToolRule(rule).tool) === "external_directory",
+      )
+    )
+      config.external_directory = { "*": "deny", [`${inputDir}/**`]: "allow" };
   }
   for (const rule of policy.denyTools) applyRule(rule, "deny");
   return config;
+}
+
+/** Can this driver address the staged sibling directory under this profile?
+ * This never grants access. An external ACP agent controls its own filesystem. */
+export function inputAccessWarning(harness: HarnessKind, spec: SessionSpec): string | undefined {
+  const dir = spec.isolation?.inputDir;
+  if (!dir) return;
+  switch (harness) {
+    case "claude-code":
+    case "codex":
+      return;
+    case "gemini":
+      if (!dir.includes(",")) return;
+      break;
+    case "pi": {
+      const tools = piToolArgs(spec.permissions);
+      if (!tools || tools[1]?.split(",").includes("read")) return;
+      break;
+    }
+    case "opencode": {
+      const policy = opencodePermissionConfig(spec.permissions, dir);
+      const external = policy.external_directory ?? policy["*"];
+      if (
+        external === "allow" ||
+        (typeof external === "object" && external[`${dir}/**`] === "allow" && !/[*?]/.test(dir))
+      )
+        return;
+      break;
+    }
+  }
+  return `${harness} may not have access to staged attachments. Report any unreadable files instead of inferring their contents.`;
 }
 
 const PI_DEFAULT_TOOLS = ["read", "bash", "edit", "write"] as const;

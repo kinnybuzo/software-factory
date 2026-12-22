@@ -66,6 +66,12 @@ async function grantOne(
         grant = now.value;
       }
       if (!fits(grant, said, pool)) continue;
+      if (
+        !grant.trusted &&
+        !said.hello.attachments &&
+        context.options.requestOptions?.hasAttachments?.(v.workItem)
+      )
+        continue;
       const free = await reserve(context, slot, pool, worker);
       if (!free) continue;
       try {

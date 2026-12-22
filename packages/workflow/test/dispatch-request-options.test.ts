@@ -17,7 +17,7 @@ import {
   configDigestOf,
   type FactoryDocument,
 } from "../src/index.ts";
-import { coordinatorFor, implementFactory, ofType, settle } from "./dispatch-harness.ts";
+import { coordinatorFor, HELLO, implementFactory, ofType, settle } from "./dispatch-harness.ts";
 import { factoryYaml, loadAgent, runnerYaml } from "./fixture.ts";
 
 const flow: FactoryDocument = {
@@ -86,6 +86,22 @@ describe("the attempt's context on its request", () => {
     expect(assigned.request.context).toEqual(CONTEXT);
   });
 
+  it("does not silently hand an input-bearing work item to an older worker", async () => {
+    const c = await coordinatorFor({
+      requestOptions: {
+        hasAttachments: () => true,
+        attachments: async () => [{ name: "rows.csv", unavailable: "inaccessible" }],
+      },
+    });
+    const old = c.worker("alice-mbp");
+    await old.hello();
+    await c.submit();
+    expect(await old.claim("old")).toMatchObject({ ok: true, value: null });
+    const current = c.worker("bob-mbp");
+    await current.hello();
+    await c.dispatcher.hello(current.node, { ...HELLO, attachments: true });
+    expect((await current.assigned("new")).request.attachments?.[0]?.name).toBe("rows.csv");
+  });
   it("is absent when the coordinator has no context provider", async () => {
     const c = await coordinatorFor();
     const alice = c.worker("alice-mbp");

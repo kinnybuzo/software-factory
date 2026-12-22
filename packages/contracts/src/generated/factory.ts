@@ -47,6 +47,8 @@ export type QuickCommand = {
 
 /** An inbound event source and the workflow that handles it. */
 export type FactoryIntakeSource = IntakeSourceFields & {
+  /** Route this Slack mention or GitHub comment source through the configured thread workflow. */
+  conversations?: boolean;
   workflow: WorkflowRef;
 } & Required<Pick<IntakeSourceFields, "type">>;
 
@@ -203,6 +205,15 @@ export type FactorySpec = {
   /** Domain packs this factory uses. Their digests are pinned in factory.lock. */
   packs?: Pack[];
   intake?: {
+    /** Thread handling for sources explicitly marked conversations: true. */
+    conversations?: {
+      workflow: Name;
+      actions?: boolean;
+      attachments?: "off" | "current" | "thread";
+      results?: "off" | "answers" | "previews";
+      approval_cards?: boolean;
+      triage?: "off" | "source" | "after_intent";
+    };
     sources?: FactoryIntakeSource[];
     /** Admission defaults for every source. */
     admission?: Admission;

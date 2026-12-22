@@ -15,6 +15,7 @@ import {
   type PushIntakeOptions,
   reader,
   repository,
+  type WorkSourceConfig,
 } from "@agentrail/intake";
 import {
   createLinearEffectors,
@@ -51,7 +52,8 @@ type IntakeRuntime = {
    * What startup's replay of pending admissions goes to (P2-R3f H1). Startup has checked the
    * store's authority, and no listener is open yet, so this is the coordinator itself: the gated
    * one is closed until startup ends, and a pending admission (a delivery refused during the last
-   * shutdown, say) would otherwise stop every start. Default: `coordinator`.
+   * shutdown, say) would otherwise stop every start. Deferred thread work runs after startup
+   * and always goes through the live coordinator. Default: `coordinator`.
    */
   replay?: IntakeCoordinator;
   directory: () => RequesterDirectory | Promise<RequesterDirectory>;
@@ -99,10 +101,17 @@ export function wireIntake(options: IntakeOptions) {
   if (commentSources.length && !github)
     throw Error("GitHub comment sources need a GitHub connection");
   const commentOptions = github?.botLogin ? { botLogin: github.botLogin } : {};
+  const enabled = (s: WorkSourceConfig) =>
+    s.conversations === true &&
+    (typeof s.filter?.repo === "string" || Array.isArray(s.filter?.labels));
   const adapters: Record<string, PushAdapter> = Object.create(null);
   if (linear) adapters[linear.sourceId] = createLinearSessionAdapter(linear);
   for (const source of commentSources)
-    if (source.id) adapters[source.id] = createGitHubCommentAdapter(commentOptions);
+    if (source.id)
+      adapters[source.id] = createGitHubCommentAdapter({
+        ...commentOptions,
+        conversations: enabled(source),
+      });
   for (const source of sources) {
     if (linearSessionTypes.has(source.type) && (!linear || source.id !== linear.sourceId))
       throw Error("Linear session sources need a configured app installation");
@@ -156,6 +165,7 @@ export function wireIntake(options: IntakeOptions) {
   let started = false;
   return {
     effectors,
+    admitsGitHub: intake.admitsGitHub,
     async start(runtime: IntakeRuntime) {
       if (started) throw Error("Push intake is already started");
       started = true;
@@ -171,7 +181,7 @@ export function wireIntake(options: IntakeOptions) {
   async function start({ coordinator, replay, directory }: IntakeRuntime) {
     const stop = new AbortController();
     const store = openPushAdmissionStore(join(stateDir, "push-admission"));
-    const replayed = await intake.resumePending(replay ?? coordinator, store);
+    const replayed = await intake.resumePending(replay ?? coordinator, store, coordinator);
     if (!replayed.ok) throw Error("Could not replay pending push intake");
 
     // One entry per configured source. Keep diagnostics local to this process.
@@ -277,30 +287,43 @@ export function wireIntake(options: IntakeOptions) {
             typeof source.filter?.maxAge === "string" ? source.filter.maxAge : undefined,
           );
           const repos = typeof filterRepo === "string" ? [filterRepo] : github.repos;
-          return [...new Set(repos.map(repository))].map((repo) => {
-            const poller = createGitHubCommentPoller({
-              ...github,
-              ...commentOptions,
-              sourceId,
-              repo,
-              ...(lookbackMs === undefined ? {} : { lookbackMs }),
-              cursorPath: join(
-                stateDir,
-                `github-comments-${sourceId}-${encodeURIComponent(`${github.host}/${repo}`)}.json`,
-              ),
-              now,
-              receive: async (event, at) =>
-                intake.processPolledGitHubComment(event, at, await directory(), coordinator, store),
-            });
-            polls.push({
-              sourceId,
-              async run() {
-                const result = await poller.poll();
-                if (!result.ok) throw Error(result.error.message);
-              },
-            });
-            return poller;
-          });
+          // Explicit repo scoping is sufficient for opt-in threads. Keep label filters
+          // in the normal admission path and unscoped installations command-only.
+          const conversations = enabled(source);
+          return [...new Set(repos.map(repository))].flatMap((repo) =>
+            (conversations ? [false, true] : [false]).map((inline) => {
+              const poller = createGitHubCommentPoller({
+                ...github,
+                ...commentOptions,
+                inline,
+                conversations,
+                sourceId,
+                repo,
+                ...(lookbackMs === undefined ? {} : { lookbackMs }),
+                cursorPath: join(
+                  stateDir,
+                  `github-comments-${inline ? "inline-" : ""}${sourceId}-${encodeURIComponent(`${github.host}/${repo}`)}.json`,
+                ),
+                now,
+                receive: async (event, at) =>
+                  intake.processPolledGitHubComment(
+                    event,
+                    at,
+                    await directory(),
+                    coordinator,
+                    store,
+                  ),
+              });
+              polls.push({
+                sourceId,
+                async run() {
+                  const result = await poller.poll();
+                  if (!result.ok) throw Error(result.error.message);
+                },
+              });
+              return poller;
+            }),
+          );
         })
       : [];
 

@@ -44,7 +44,10 @@ function subject(harness: "acp" | "gemini") {
             EXPECT_HOME: home,
           },
           permissions: DEFAULT_PERMISSION_POLICY,
-          isolation: { configDir: home },
+          isolation: {
+            configDir: home,
+            ...(harness === "gemini" && { inputDir: join(home, "inputs") }),
+          },
           limits: { idleTimeoutMs: scenario === "stall" ? 400 : 6000 },
         },
         prompts: ["hello", "again"],

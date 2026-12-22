@@ -293,3 +293,67 @@ it("the combined demo adds a review to the inbox live and serves its plan blob",
   expect(blob.headers.get("content-type")).toBe("text/markdown; charset=utf-8");
   expect(await blob.text()).toMatch(/^# Show webhook delivery attempts/);
 });
+
+describe("opt-in Slack triage subjects", () => {
+  function waiting() {
+    const events = recording();
+    const i = events.findIndex((e) => e.type === "approval.decided");
+    const pending = events.slice(0, i);
+    const created = pending.find((e) => e.type === "work_item.created");
+    if (created?.type !== "work_item.created") throw Error("Missing work item");
+    created.payload.workItem.source = { type: "slack.app_mention", externalId: "Ev100" };
+    created.payload.workItem.title = "Could you please fix that?";
+    return pending;
+  }
+
+  it("keeps the original event and applies one subject to run, inbox and work item views", async () => {
+    const events = waiting();
+    const source = memorySource(events, { owner: OWNER, now: () => NOW });
+    const message = "Could you please fix that?";
+    const title = "Show recent webhook delivery attempts";
+    expect((await source.listRuns())[0]?.workItem.title).toBe(message);
+    let loads = 0;
+    const subject = source.useTriageTitles?.(async () => {
+      loads++;
+      return title;
+    });
+    const run = (await source.listRuns())[0];
+    if (!run) throw Error("run");
+    expect(run.workItem.title).toBe(title);
+    expect(await subject?.(run.id)).toBe(title);
+    const detail = await source.getRun(run.id);
+    expect(detail?.workItem?.title).toBe(title);
+    expect(detail?.run.workItem.title).toBe(title);
+    expect((await source.listWorkItems())[0]?.workItem.title).toBe(title);
+    expect((await source.inbox())[0]?.title).toBe(title);
+    expect(loads).toBe(1);
+    const original = events.find((e) => e.type === "work_item.created");
+    expect(original?.type === "work_item.created" && original.payload.workItem.title).toBe(message);
+    source.useTriageTitles?.(async () => {
+      throw Error("blob unavailable");
+    });
+    expect((await source.listRuns())[0]?.workItem.title).toBe(message);
+  });
+
+  it("does not resolve restricted artifacts or override issue titles", async () => {
+    const events = waiting();
+    for (const event of events)
+      if (
+        event.type === "artifact.recorded" &&
+        event.typeVersion === 1 &&
+        event.payload.manifest.name === "triage"
+      )
+        event.payload.manifest.sensitivity = "restricted";
+    for (const data of [events, recording()]) {
+      const source = memorySource(data, { owner: OWNER, now: () => NOW });
+      let loaded = false;
+      source.useTriageTitles?.(async () => {
+        loaded = true;
+        return "Wrong title";
+      });
+      const runs = await source.listRuns();
+      expect(runs[0]?.workItem.title).not.toBe("Wrong title");
+      expect(loaded).toBe(false);
+    }
+  });
+});

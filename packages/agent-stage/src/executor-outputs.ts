@@ -1,4 +1,5 @@
 import type { AgentStageOutcome, ProducedArtifact } from "@agentrail/workflow";
+import { attachmentCount, matchesAttachment } from "@agentrail/workflow";
 import { fail, messageOf, ok, type Step } from "./errors.ts";
 import type { Attempt } from "./executor-attempt.ts";
 import { changedPaths, head, REPO_DIR } from "./git.ts";
@@ -83,6 +84,7 @@ export async function collect(this: Attempt): Promise<Step<Collected>> {
   const noOp = noOpBytes ? this.guard.redact(new TextDecoder().decode(noOpBytes)).trim() : "";
   const responding = this.outputs.some((o) => o.type === "text/review_response");
   if (noOp && !responding) return ok({ problems: [], contents: [], noOp: noOp.slice(0, 4000) });
+  let count = 0;
   for (const output of this.outputs) {
     if (output.kind === "change") {
       const git = this.git;
@@ -111,6 +113,22 @@ export async function collect(this: Attempt): Promise<Step<Collected>> {
     const file = output.file as string;
     const maxBytes = output.maxBytes ?? MAX_OUTPUT_BYTES;
     const bytes = await this.readOutput(file, maxBytes);
+    if (output.kind === "attachment") {
+      if (!bytes) continue;
+      if (++count > attachmentCount) {
+        problems.push(`Return at most ${attachmentCount} supplementary files.`);
+        break;
+      }
+      if (!matchesAttachment(output.type, bytes)) {
+        problems.push(`${file} is too large, empty or has the wrong file signature.`);
+        continue;
+      }
+      const content = output.mediaType?.startsWith("text/")
+        ? this.guard.redact(new TextDecoder().decode(bytes))
+        : bytes;
+      contents.push({ output, content });
+      continue;
+    }
     if (!bytes) {
       problems.push(`\`${output.name}\`: \`${file}\` is missing.`);
       continue;
@@ -186,7 +204,7 @@ export async function finish(this: Attempt, collected: Collected): Promise<Agent
   this.setStep("store outputs");
   const artifacts: ProducedArtifact[] = [];
   for (const { output, content } of collected.contents) {
-    const bytes = new TextEncoder().encode(content);
+    const bytes = typeof content === "string" ? new TextEncoder().encode(content) : content;
     let hash: string;
     try {
       hash = await this.blobs.put(bytes, output.mediaType as string);
@@ -253,7 +271,7 @@ export async function finish(this: Attempt, collected: Collected): Promise<Agent
 
 export type Collected = {
   problems: string[];
-  contents: { output: PlannedOutput; content: string }[];
+  contents: { output: PlannedOutput; content: string | Uint8Array }[];
   noOp?: string;
   question?: QuestionOutput;
   questionProblems?: string[];

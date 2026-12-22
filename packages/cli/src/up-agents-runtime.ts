@@ -1,7 +1,8 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { RejectionNotice, reader } from "@agentrail/intake";
 import { blobPolicies, type TeamOptions } from "@agentrail/server";
-import type { WebSocketLike } from "@agentrail/slack";
+import { slackWebApi, type WebSocketLike } from "@agentrail/slack";
 import {
   type BlobStore,
   contextReservations,
@@ -25,6 +26,7 @@ import {
 import type { AgentsInput, AgentsRuntime, AgentsStarted } from "./up-agents-types.ts";
 import type { wireContext } from "./up-context.ts";
 import type { wireContextPrompt } from "./up-context-prompt.ts";
+import { conversations } from "./up-conversations.ts";
 import {
   factoryTailnetGitRelay,
   listenRemoteFactoryMcp,
@@ -38,7 +40,7 @@ import type { wireLocalEffectors } from "./up-local-agents.ts";
 import { LOCAL_REPO } from "./up-local-git.ts";
 import type { wireMcp } from "./up-mcp.ts";
 import type { ModelProxy } from "./up-model-proxy.ts";
-import { wirePeople } from "./up-people.ts";
+import { approvalLookup, wirePeople } from "./up-people.ts";
 import type { wirePolicy } from "./up-policy.ts";
 import { createReviewBridge } from "./up-reviews.ts";
 import {
@@ -49,6 +51,7 @@ import {
   teamOptions,
 } from "./up-serve-workers.ts";
 import { runTelemetry } from "./up-telemetry.ts";
+import { threadFiles } from "./up-thread-files.ts";
 import { budgetSnapshot, factoryBudgets } from "./up-wave4-budgets.ts";
 import type { LiveSessions } from "./up-wave4-sessions.ts";
 import { previewRange } from "./up-wave4-wiring.ts";
@@ -365,6 +368,95 @@ export async function startAgentsRuntime(
     warn(
       "Slack: its cards and the link page point at this machine's loopback web app; pass --web-port so teammates can open them over the tailnet",
     );
+  const channelCoordinator = routed(coordinator, engine, gate);
+  const { threads, botUser, optedIn } = config;
+  const acceptFiles = threads?.attachments && threads.attachments !== "off";
+  if (acceptFiles && plan && optedIn.size)
+    warn(
+      "Thread uploads require workers that advertise attachment support. Jobs with files wait until a compatible worker connects.",
+    );
+  if (acceptFiles && config.web !== "https://github.com")
+    warn("GitHub attachments require github.com. Enterprise image origins are not configured.");
+  const chats = threads?.workflow
+    ? conversations({
+        ...(threads.results && threads.results !== "off" ? { resultsUrl: webBaseUrl } : {}),
+        previews: threads.results === "previews",
+        threadCards: threads.approval_cards ?? true,
+        earlierUploads: threads.attachments === "thread",
+        enabled: (id) => optedIn.has(id),
+        recordIntake: channelCoordinator.recordIntake,
+        comment,
+        githubUploads: config.web === "https://github.com",
+        sync: () => source.sync(),
+        ...(acceptFiles ? { uploads: threadFiles(input.stateDir) } : {}),
+        stateDir: input.stateDir,
+        now,
+        workflow: threads.workflow,
+        ...(plan && threads.actions
+          ? {
+              actions: {
+                directory,
+                sender: channelCoordinator,
+                ...(pushWiring && { admitsGitHub: pushWiring.admitsGitHub }),
+                webBaseUrl,
+                ...(reviews ? { collectReviews: reviews.pollRun } : {}),
+              },
+            }
+          : {}),
+        noChangeReason: async (id) => {
+          const last = (await runEvents(source, id)).findLast(
+            (e) => e.type === "run.status_changed",
+          );
+          return last?.type === "run.status_changed" &&
+            last.payload.to === "no_op" &&
+            last.payload.reason === "no_op"
+            ? last.payload.detail
+            : undefined;
+        },
+        web: config.web,
+        github: config.github,
+        login: bot.login,
+        repoOwner: config.repoOwner,
+        runs: engine,
+        blobs: {
+          async get(hash) {
+            async function visible() {
+              if (
+                !(await source.referencesBlob(hash)) ||
+                ((await source.restrictedBlob?.(hash)) ?? true)
+              )
+                return false;
+              const state = await source.blobAvailability?.(hash, false);
+              return !state || state.state === "live";
+            }
+            if (!(await visible())) return null;
+            const blob = await blobs.get(hash);
+            return (await visible()) ? blob : null;
+          },
+        },
+        ...(integrations.slack && botUser
+          ? {
+              slack: {
+                bot: botUser,
+                webBaseUrl,
+                approvals: approvalLookup(source),
+                subject: async (run) => (await source.getRun(run))?.run.workItem.title,
+                triage: threads.triage === "source",
+                team: integrations.slack.team,
+                web: slackWebApi({ ...integrations.slack, fetch: transport }),
+              },
+            }
+          : {}),
+        restricted: async (id, synced) => {
+          if (!synced) await source.sync();
+          return source.restrictedRun ? await source.restrictedRun(id) : true;
+        },
+        warn,
+      })
+    : undefined;
+  const live = chats
+    ? { ...channelCoordinator, threads: chats.handler(channelCoordinator) }
+    : channelCoordinator;
   let people: Awaited<ReturnType<typeof wirePeople>> | undefined;
   let pushIntake: Awaited<ReturnType<NonNullable<typeof pushWiring>["start"]>> | undefined;
   try {
@@ -382,12 +474,13 @@ export async function startAgentsRuntime(
         directory,
         // Through the input gate (P2-R3d M2): Slack's intake and taps are refused, to be retried,
         // while factory up starts or drains, as the web's are.
-        coordinator: routed(coordinator, engine, gate),
+        coordinator: live,
         transport,
         ...(slack
           ? {
               slack: {
                 team: slack.team,
+                ...(chats?.slack ? { threads: chats.slack } : {}),
                 appToken: slack.appToken,
                 botToken: slack.botToken,
                 intake: {
@@ -421,7 +514,10 @@ export async function startAgentsRuntime(
     // sender retries it (P2-R3d M2).
     if (pushWiring)
       pushIntake = await pushWiring.start({
-        coordinator: githubCommentCoordinator(routed(coordinator, engine, gate), engine),
+        coordinator: {
+          ...githubCommentCoordinator(channelCoordinator, engine),
+          ...(chats ? { threads: chats.handler(channelCoordinator) } : {}),
+        },
         // Startup's replay of pending admissions isn't new input: the gate is still closed, and
         // the store's authority was checked before this (P2-R3f H1).
         replay: githubCommentCoordinator(coordinator, engine),
@@ -627,6 +723,16 @@ export async function startAgentsRuntime(
       if (intake || reviews || pushIntake)
         loops.push(every(rt.intervalMs ?? 30_000, pollAll, warn));
       loops.push(every(rt.pollMs ?? 1000, watchRuns, warn));
+      // An earlier opt-in may have left bytes to expire after disabling uploads.
+      if (acceptFiles || existsSync(join(input.stateDir, "thread-inputs"))) {
+        const pruneInputs = async () => threadFiles(input.stateDir).prune(now());
+        await pruneInputs().catch(() => warn("Thread input cleanup deferred"));
+        loops.push(every(86400_000, pruneInputs, warn));
+      }
+      if (chats) {
+        for (const kind of ["github", "slack"] as const)
+          loops.push(every(2000, () => chats.pollProvider(kind), warn));
+      }
       if (args.factoryMcpOrigin && plan?.httpsData && plan.https) {
         await factoryMcp.invalidateRemote();
         remoteMcp = await listenRemoteFactoryMcp({

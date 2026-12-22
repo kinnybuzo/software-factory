@@ -96,7 +96,6 @@ export function reader(
   const base = new URL(connection.baseUrl.replace(/\/?$/, "/"));
   /** One GET. `allow` lists error statuses returned to the caller instead of thrown. */
   async function get(path: string, etag?: string | null, allow: readonly number[] = []) {
-    if (throttle.until > now()) throw Error("GitHub rate limit in effect");
     const url = new URL(path, base);
     if (
       url.origin !== base.origin ||
@@ -105,6 +104,19 @@ export function reader(
       url.password
     )
       throw Error("Invalid GitHub pagination URL");
+    return request(url, allow, etag);
+  }
+  // Use the same installation, origin, throttle and redirect policy for a
+  // fixed read-only query. Enterprise Server exposes it alongside /api/v3.
+  function reviewComment(id: string) {
+    const url = new URL(base);
+    url.pathname = `${base.pathname.replace(/[/]api[/]v3[/]$/, "/api/")}graphql`;
+    const query =
+      "query($id:ID!){node(id:$id){... on PullRequestReviewComment{id body createdAt updatedAt publishedAt lastEditedAt}}}";
+    return request(url, [], null, JSON.stringify({ query, variables: { id } }));
+  }
+  async function request(url: URL, allow: readonly number[], etag?: string | null, body?: string) {
+    if (throttle.until > now()) throw Error("GitHub rate limit in effect");
     const signal = AbortSignal.any([stop, AbortSignal.timeout(30_000)]);
     const token = await connection.tokenProvider.getToken(signal);
     if (!token.ok) {
@@ -117,7 +129,9 @@ export function reader(
     const response = await (connection.fetch ?? fetch)(url, {
       signal,
       redirect: "error",
+      ...(body ? { method: "POST", body } : {}),
       headers: {
+        ...(body ? { "Content-Type": "application/json" } : {}),
         Accept: "application/vnd.github+json",
         Authorization: `Bearer ${token.value}`,
         "User-Agent": "agentrail-software-factory",
@@ -210,5 +224,5 @@ export function reader(
       closedAt: string(pr.closed_at),
     };
   }
-  return { list, resolution, get };
+  return { list, resolution, get, reviewComment };
 }

@@ -119,3 +119,7 @@ bun test packages/server packages/cli/test/up.test.ts       # Bun
 ```
 
 Route-by-route contract tests type bodies against `api.ts`; `GET ledger` must equal `projectLedger` over the same events and every entry validates as `LedgerEntry`; every demo event and every read model the demo produces validates against the v1beta1 schemas.
+
+### Thread results
+
+A result landing page contains no file bytes. Its download uses the normal authenticated blob route. Raster image and video types are preserved only for matching `attachment/*` manifests. Other claimed media use the original text fallback. See the [security model](../../docs/security-model.md#conversation-boundaries).

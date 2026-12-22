@@ -10,6 +10,7 @@
  * | engine, scheduler, coordinator | @agentrail/workflow over the event store `factory up` already opened |
  * | approvals, budget, estimate | `approvalPolicies` (@agentrail/approvals), `budgetPolicy`, `costEstimator` (@agentrail/budgets) |
  * | agent stages | `createAgentStageExecutor` per attempt (up-executor.ts) over an egress lane (up-sandboxes.ts) |
+ * | `intake.conversations` | up-conversations.ts and the native Slack and GitHub publishers |
  * | model proxy | @agentrail/model-proxy on 127.0.0.1, one `sfrun_` token per run (up-model-proxy.ts) |
  * | git proxy | `factory-net git-proxy`, supervised (up-git-proxy.ts) |
  * | gate passes, blobs, check runs | `createGatePassRunner`, `directoryBlobStore`, `createAgentCheckPublisher` (@agentrail/verify) |
@@ -99,6 +100,7 @@ import { startAgentsRuntime } from "./up-agents-runtime.ts";
 import type { AgentsInput, AgentsStarted } from "./up-agents-types.ts";
 import { wireContext, workItemContextSeeds } from "./up-context.ts";
 import { wireContextPrompt, wireCoordinatorCredentials } from "./up-context-prompt.ts";
+import { slackTriageTitle } from "./up-conversations.ts";
 import { laneExecutor } from "./up-executor.ts";
 import { factoryMcpGitAccess } from "./up-factory-mcp.ts";
 import { coordinatorFilteredDomain } from "./up-filtered.ts";
@@ -120,6 +122,7 @@ import {
   serveWorkersMcp,
   teamDirectory,
 } from "./up-serve-workers.ts";
+import { threadFiles } from "./up-thread-files.ts";
 import { teamPolicyView } from "./up-wave4-budgets.ts";
 import { mcpScoped, wireProfileResources } from "./up-wave4-resources.ts";
 import { liveSessions } from "./up-wave4-sessions.ts";
@@ -203,6 +206,13 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   const blobs = directoryBlobStore(
     join(input.stateDir, existsSync(join(input.stateDir, "replica.sqlite")) ? "blobs" : "evidence"),
   );
+  let triageTitle: ((runId: string) => Promise<string | undefined>) | undefined;
+  if (config.threads?.workflow && config.threads.triage && config.threads.triage !== "off") {
+    triageTitle = source.useTriageTitles?.(async (hash) => {
+      const blob = await blobs.get(hash);
+      return blob ? slackTriageTitle(blob.content) : undefined;
+    });
+  }
   const gitAuth = connection && (rt.gitAuth ?? gitAuthFor(connection.tokenProvider, web));
 
   // 5. The proxies. factory-net first: without it no agent can clone.
@@ -294,6 +304,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   const wiredEffectors = local
     ? wireLocalEffectors(local)
     : wireAgentEffectors({
+        ...(triageTitle && { triageTitle }),
         stateDir: input.stateDir,
         rt,
         github,
@@ -498,7 +509,23 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     await stopProxies();
     return fail(error instanceof Error ? error.message : String(error));
   }
+  const threadInputs = threadFiles(input.stateDir);
+  const attachments =
+    config.threads?.workflow && config.threads.attachments && config.threads.attachments !== "off"
+      ? threadInputs.resolver({
+          github,
+          transport,
+          ...(integrations.slack ? { slack: integrations.slack } : {}),
+        })
+      : undefined;
   const requestOptions = {
+    ...(attachments
+      ? {
+          attachments,
+          attachmentStore: threadInputs.inputs,
+          hasAttachments: threadInputs.hasAttachments,
+        }
+      : {}),
     ...(contextPrompt ? { context: contextPrompt } : {}),
     ...(profiles ? { profiles } : {}),
   };
@@ -609,7 +636,14 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     deps: {
       gitProxy: gitProxy as GitProxy,
       gitCredential: soloCredential,
-      blobs,
+      blobs: attachments
+        ? {
+            ...blobs,
+            async get(hash) {
+              return (await blobs.get(hash)) ?? threadInputs.inputs.get(hash);
+            },
+          }
+        : blobs,
       skills: rt.skills ?? createGitSkillFetcher(),
       botIdentity: bot.git,
       clock: now,
@@ -672,7 +706,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     ...(observer && { observer }),
     ...(rt.observeMs === undefined ? {} : { observeMs: rt.observeMs }),
     resolveRepo: local?.resolveRepo ?? rt.resolveRepo ?? repoResolver(github, host),
-    ...(contextPrompt || profiles ? { requestOptions } : {}),
+    ...(contextPrompt || profiles || attachments ? { requestOptions } : {}),
     ...(previews ? { previews: previews.publish } : {}),
     // The one live-session ring (ADR-0020 §5): the dispatcher's `sessionEvents` writes it, and
     // `runSession` reads it.

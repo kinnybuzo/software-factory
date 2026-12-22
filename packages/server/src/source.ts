@@ -15,6 +15,7 @@ import {
   parseEventId,
   type RunDetailResponse,
   type RunSummary,
+  type Sha256,
   type StageInstance,
   validate,
   type WorkItemsResponse,
@@ -71,6 +72,7 @@ export interface ReadModelSource {
   listWorkItems(): Promise<WorkItemsResponse>;
   findingsReports?(): Promise<(FindingsReportedPayload & { at: string })[]>;
   restrictedBlob?(hash: string): Promise<boolean>;
+  attachmentType?(hash: string): string | undefined;
   referencesBlob(hash: string): Promise<boolean>;
   hasRun(id: string): Promise<boolean>;
   /** Events after a cursor. `unknown_event_id` when `after` is not in the log. */
@@ -88,6 +90,10 @@ export interface ReadModelSource {
    * `ApprovalView.rules` and the viewer's rights. Replaces any earlier book. Configurations are loaded on read. Optional: a source without it shows no rules.
    */
   usePolicies?(book: PolicyBook): void;
+  /** Optional short subject from Slack triage. Never edits the recorded work item. */
+  useTriageTitles?(
+    read: (hash: Sha256) => Promise<string | undefined>,
+  ): (id: string) => Promise<string | undefined>;
 }
 
 export interface MemorySourceOptions {
@@ -166,26 +172,83 @@ export function projectionSource(
     return added;
   }
 
+  let readTitle: ((hash: Sha256) => Promise<string | undefined>) | undefined;
+  const titles = new Map<Sha256, string>();
+  // A cold projection may include years of runs. Bound both pending blob reads and the cache.
+  async function withTitles<T>(rows: T[], apply: (row: T) => Promise<void>) {
+    if (!readTitle) return;
+    const batch = 8;
+    for (let offset = 0; offset < rows.length; offset += batch)
+      await Promise.all(rows.slice(offset, offset + batch).map(apply));
+  }
+  async function triageTitle(id: string) {
+    if (!readTitle) return;
+    // Rebuild retention and classification from the log after restoring a checkpoint.
+    await loadHistory();
+    const hash = projection.triageHash(id);
+    if (!hash) return;
+    const cached = titles.get(hash);
+    if (cached) return cached;
+    const title = await readTitle(hash).catch(() => undefined);
+    if (!title || projection.triageHash(id) !== hash) return;
+    if (titles.size >= 2048) {
+      const oldest = titles.keys().next();
+      if (!oldest.done) titles.delete(oldest.value);
+    }
+    titles.set(hash, title);
+    return title;
+  }
+
   const source: ReadModelSource = {
+    useTriageTitles(read) {
+      readTitle = read;
+      titles.clear();
+      return triageTitle;
+    },
     enableSlack: projection.enableSlack,
     usePolicies(next) {
       book = next;
     },
-    listRuns: async () => projection.listRuns(),
+    async listRuns() {
+      const runs = projection.listRuns();
+      await withTitles(runs, async (run) => {
+        const title = await triageTitle(run.id);
+        if (title) run.workItem.title = title;
+      });
+      return runs;
+    },
     async getRun(id, viewer) {
       if (!projection.hasRun(id)) return undefined;
       await loadHistory();
       const digest = projection.approvalConfigDigest(id);
       if (digest) await book?.prime?.(digest);
-      return projection.getRun(id, viewer);
+      const detail = projection.getRun(id, viewer);
+      const title = await triageTitle(id);
+      if (title && detail) {
+        detail.run.workItem.title = title;
+        if (detail.workItem) detail.workItem.title = title;
+      }
+      return detail;
     },
     async inbox(viewer) {
       const current = book;
       if (current?.prime)
         await Promise.all(projection.inboxConfigDigests().map((digest) => current.prime?.(digest)));
-      return projection.inbox(viewer);
+      const items = projection.inbox(viewer);
+      await withTitles(items, async (item) => {
+        const title = await triageTitle(item.run.id);
+        if (title) item.title = item.workItem.title = title;
+      });
+      return items;
     },
-    listWorkItems: async () => projection.listWorkItems(),
+    async listWorkItems() {
+      const items = projection.listWorkItems();
+      await withTitles(items, async ({ workItem, runIds }) => {
+        const title = runIds[0] && (await triageTitle(runIds[0]));
+        if (title) workItem.title = title;
+      });
+      return items;
+    },
     findingsReports: async () => projection.findingsReports(),
     blobAvailability: async (hash, restricted, ref) => {
       await loadHistory();
@@ -194,6 +257,7 @@ export function projectionSource(
     restrictedRun: projection.restrictedRun,
     restrictedEvent: projection.restrictedEvent,
     restrictedBlob: async (hash) => projection.restrictedBlob(hash),
+    attachmentType: projection.attachmentType,
     referencesBlob: async (hash) => projection.referencesBlob(hash),
     ledger: async (query) => projection.ledgerEntries(query),
     hasRun: async (id) => projection.hasRun(id),

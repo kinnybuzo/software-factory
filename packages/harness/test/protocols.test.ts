@@ -8,6 +8,7 @@ import {
   claudeCodeProtocol,
   codexProtocol,
   findRawCredentials,
+  inputAccessWarning,
   MODEL_PROXY_PLACEHOLDER_KEY,
   OPENCODE_EXEC_CAPABILITIES,
   opencodeProtocol,
@@ -421,4 +422,52 @@ describe("capability matrix", () => {
     expect(table).toContain("| approvals.toolAllowlist | true | false | true | true |");
     expect(table).toContain("| tools.supportsMcp | true | true | true | false |");
   });
+});
+
+it("exposes the staged input directory without expanding the read-only tool list", async () => {
+  const loaded = await loadAgent(
+    new URL("../../../examples/thread-conversations/.factory/", import.meta.url).pathname,
+    "respond",
+  );
+  if (!loaded.ok) throw Error(loaded.error.message);
+  const permissions = permissionPolicy(loaded.value.meta, "read_only");
+  expect(permissions.allowTools).toEqual([
+    "Read",
+    "Glob",
+    "Grep",
+    "Write(./.factory-out/**)",
+    "Edit(./.factory-out/**)",
+    "mcp__factory__ask",
+  ]);
+  const inputDir = "/workspace/inputs";
+  const spec = { ...base, permissions, isolation: { ...base.isolation, inputDir } };
+  const command = { spec, prompt: "Inspect the attached file" };
+  expect(claudeCodeProtocol().invocation(command).args.join(" ")).toContain(
+    "--add-dir /workspace/inputs",
+  );
+  const config = JSON.parse(
+    opencodeProtocol().invocation(command).env.OPENCODE_CONFIG_CONTENT ?? "{}",
+  );
+  expect(config.permission.external_directory).toEqual({
+    "*": "deny",
+    "/workspace/inputs/**": "allow",
+  });
+  expect(codexProtocol().invocation(command).args).toContain("workspace-write");
+  for (const harness of ["pi", "claude-code", "codex", "opencode", "gemini"] as const)
+    expect(inputAccessWarning(harness, spec)).toBeUndefined();
+  expect(inputAccessWarning("acp", spec)).toContain("may not have access");
+  expect(inputAccessWarning("acp", base)).toBeUndefined();
+  const path = (inputDir: string) => ({ ...spec, isolation: { ...spec.isolation, inputDir } });
+  expect(inputAccessWarning("gemini", path("/one,/two"))).toBeDefined();
+  expect(inputAccessWarning("opencode", path("/other/*"))).toBeDefined();
+  const denied = {
+    ...spec,
+    permissions: { ...permissions, denyTools: ["Read", "external_directory"] },
+  };
+  expect(inputAccessWarning("opencode", denied)).toBeDefined();
+  expect(inputAccessWarning("pi", denied)).toBeDefined();
+  const restricted = opencodeProtocol().invocation({ ...command, spec: denied });
+  expect(
+    JSON.parse(restricted.env.OPENCODE_CONFIG_CONTENT ?? "{}").permission.external_directory,
+  ).toBe("deny");
 });

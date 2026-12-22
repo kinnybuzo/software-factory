@@ -78,6 +78,8 @@ export interface SessionSpec {
     readonly mcpConfigPath?: string;
     /** Rendered plugin or skill dirs (ARR bundles, §5.7). */
     readonly pluginDirs?: readonly string[];
+    /** Run-owned directory containing only user-supplied files. */
+    readonly inputDir?: string;
   };
   readonly limits?: {
     readonly maxTurns?: number;

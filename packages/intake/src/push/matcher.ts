@@ -41,7 +41,37 @@ import { slackAdapter } from "./slack.ts";
 
 type RequesterDirectory = Pick<DirectoryView, "resolve" | "roles"> &
   Partial<Pick<DirectoryView, "mode" | "user">>;
-type PushCoordinator = Pick<Coordinator, "recordIntake" | "submitWorkItem"> &
+export type ThreadTurn = {
+  address: string;
+  identity: import("@agentrail/contracts").Identity;
+  mode: "ask" | "run" | "answer" | "guide";
+  /** Exact inbound Slack message, distinct from the thread root. */
+  messageTs?: string;
+  /** Only the fields required for history, after durable admission. */
+  context?: { files?: string[]; line?: string; hunk?: string; snapshot?: string };
+  /** Bound before admission so replay cannot retarget a later run. */
+  followUp?: { workflow: string; sourceId?: string; target?: { id: string; version: string } };
+  runId?: string;
+  questionId?: string;
+  workItemId?: string;
+  text: string;
+};
+export type ThreadHandler = {
+  enabled?(sourceId: string): boolean;
+  interested?(event: GitHubCommentObservation): Promise<boolean>;
+  defer?(
+    id: string,
+    deliver: () => Promise<boolean>,
+    provider: "slack" | "github",
+    binding: { address: string; owner: string; repo?: string },
+  ): void;
+  prepare(event: IntakeObservation, work: WorkItemRequest): Promise<ThreadTurn | false | undefined>;
+  apply(turn: ThreadTurn, work: WorkItemRequest): Promise<Result<void>>;
+};
+type PushCoordinator = { threads?: ThreadHandler } & Pick<
+  Coordinator,
+  "recordIntake" | "submitWorkItem"
+> &
   Partial<GitHubCommentCoordinator>;
 const identifier = /^[a-z][a-z0-9_]{0,62}$/;
 const workflowRef = /^([a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?)(?:@[1-9][0-9]*)?$/;
@@ -144,6 +174,7 @@ export type PushMatch =
   | {
       record: IntakeEventReceivedPayload;
       request: WorkItemRequest;
+      turn?: ThreadTurn;
       action?: never;
       onRejected?: never;
     }
@@ -513,26 +544,36 @@ export function createPushIntake(options: PushIntakeOptions) {
     return { ok: false, error: { code: "unavailable", message } };
   }
 
+  async function admitsGitHub(sourceId: string, repo: string, identity: GitHubCommentIdentity) {
+    const source = byId.get(sourceId);
+    if (!source?.githubMinRank || (source.repo && source.repo !== repo)) return false;
+    const rank = await options.githubCommentPermission?.(repo, identity);
+    return rank !== undefined && Number.isSafeInteger(rank) && rank >= source.githubMinRank;
+  }
+
   async function prepareGitHubComment(
     candidate: GitHubCandidate,
     coordinator: PushCoordinator,
   ): Promise<Result<PushMatch>> {
-    const { comment, identity, requester, source, request } = candidate;
+    const { comment, identity, requester, request } = candidate;
     const permission = options.githubCommentPermission;
     if (!permission) return unavailable("GitHub comment permission lookup is unavailable");
-    let rank: number;
+    let admitted: boolean;
     try {
-      rank = await permission(comment.target.repo, identity);
+      admitted = await admitsGitHub(comment.source.id, comment.target.repo, identity);
     } catch {
       return unavailable("Could not verify the GitHub repository permission");
     }
-    if (!Number.isSafeInteger(rank) || rank < (source.githubMinRank ?? Infinity))
+    if (!admitted)
       return { ok: true, value: rejectGitHubComment(candidate, "requester_not_admitted") };
 
     const secrets = sourceSecrets.get(comment.source.id)?.secrets ?? [];
     const command = comment.command;
-    if (command.kind === "run") {
+    if (command.kind === "reply" && !coordinator.threads)
+      return { ok: true, value: rejectGitHubComment(candidate, "thread_handler_required") };
+    if (command.kind === "run" || command.kind === "reply") {
       const work = request.request;
+      if (command.kind === "reply") work.body = command.text;
       work.title = redact(work.title, secrets).slice(0, 200);
       if (work.body !== undefined) work.body = redact(work.body, secrets).slice(0, 20_000);
       if (work.labels) work.labels = work.labels.map((label) => redact(label, secrets));
@@ -578,14 +619,47 @@ export function createPushIntake(options: PushIntakeOptions) {
     admission: PushAdmission,
     coordinator: PushCoordinator,
     store: PushAdmissionStore,
+    deferred = false,
   ): Promise<Result<PushMatch>> {
     const { match, completed } = admission;
     if (completed) return { ok: true, value: match };
+    const threads =
+      match.record.sourceId && coordinator.threads?.enabled?.(match.record.sourceId) === false
+        ? undefined
+        : coordinator.threads;
+    if (match.request && match.turn && threads?.defer && !deferred) {
+      // The admission is durable. Provider reads and submissions can outlive the socket ack.
+      threads.defer(
+        match.record.deliveryId,
+        async () => (await apply(admission, coordinator, store, true)).ok,
+        match.turn.identity.kind === "slack" ? "slack" : "github",
+        {
+          address: match.turn.address,
+          owner: match.request.requester.id,
+          ...(match.request.repo && { repo: match.request.repo }),
+        },
+      );
+      return { ok: true, value: match };
+    }
     if (match.action && !coordinator.actOnGitHubComment)
       return unavailable("GitHub comment run actions are unavailable");
     const recorded = await coordinator.recordIntake(match.record);
     if (!recorded.ok) return recorded;
-    if (match.request) {
+    if (match.request && match.turn) {
+      if (!threads) {
+        const rejected = await coordinator.recordIntake({
+          deliveryId: `${match.record.deliveryId}:disabled`,
+          sourceType: match.record.sourceType,
+          outcome: "rejected",
+          reason: "thread_handler_disabled",
+        });
+        if (!rejected.ok) return rejected;
+        store.complete(match.record.deliveryId);
+        return { ok: true, value: match };
+      }
+      const sent = await threads.apply(match.turn, match.request);
+      if (!sent.ok) return sent;
+    } else if (match.request) {
       const submitted = await coordinator.submitWorkItem(match.request);
       if (!submitted.ok) return submitted;
     }
@@ -626,12 +700,65 @@ export function createPushIntake(options: PushIntakeOptions) {
       }
       return apply(existing, coordinator, store);
     }
+    if (
+      isGitHubComment(observation) &&
+      observation.command.kind === "reply" &&
+      !observation.command.tagged &&
+      coordinator.threads?.interested &&
+      !(await coordinator.threads.interested(observation))
+    ) {
+      return apply(
+        store.commit(
+          {
+            record: {
+              deliveryId: observation.deliveryId,
+              sourceId: observation.source.id,
+              sourceType: observation.type,
+              externalId: observation.externalId,
+              outcome: "ignored",
+              reason: "not_a_command",
+            },
+          },
+          eventTime,
+        ),
+        coordinator,
+        store,
+      );
+    }
     const selected = select(observation, directory);
     const decision =
       "comment" in selected
         ? await prepareGitHubComment(selected, coordinator)
         : { ok: true as const, value: selected };
     if (!decision.ok) return decision;
+    if (decision.value.request && coordinator.threads) {
+      const { request, record } = decision.value;
+      let turn: ThreadTurn | false | undefined;
+      try {
+        turn = await coordinator.threads.prepare(observation, request);
+      } catch {
+        return unavailable("Could not prepare the thread binding");
+      }
+      if (turn === false) {
+        const { workItemId: _id, workflow: _workflow, ...rest } = record;
+        return apply(
+          store.commit(
+            { record: { ...rest, outcome: "ignored", reason: "outside_conversation" } },
+            eventTime,
+          ),
+          coordinator,
+          store,
+        );
+      }
+      if (turn) {
+        decision.value.turn = turn;
+        if (request.workflow) record.workflow = request.workflow.split("@")[0] as string;
+        if (turn.runId && turn.workItemId) {
+          record.reason = "run_action_matched";
+          record.workItemId = turn.workItemId;
+        }
+      }
+    }
     // Preserve run action bindings across redelivery, even if the maximum age changes later.
     return apply(
       store.commit(decision.value, decision.value.action ? undefined : eventTime),
@@ -666,10 +793,16 @@ export function createPushIntake(options: PushIntakeOptions) {
   async function resumePending(
     coordinator: PushCoordinator,
     store: PushAdmissionStore,
+    // Replayed turns run after startup and must observe the live input gate.
+    live = coordinator,
   ): Promise<Result<void>> {
     let result: Result<void> = { ok: true, value: undefined };
     for (const match of store.pending()) {
-      const resumed = await apply({ match, completed: false }, coordinator, store);
+      const resumed = await apply(
+        { match, completed: false },
+        match.request && match.turn && live.threads?.defer ? live : coordinator,
+        store,
+      );
       if (!resumed.ok) result = resumed;
     }
     return result;
@@ -722,6 +855,7 @@ export function createPushIntake(options: PushIntakeOptions) {
       recordAndSubmit,
       processDelivery,
       processPolledGitHubComment,
+      admitsGitHub,
       resumePending,
     },
   };

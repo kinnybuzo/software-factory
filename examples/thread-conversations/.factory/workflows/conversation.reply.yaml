@@ -1,0 +1,59 @@
+apiVersion: factory/v1beta1
+kind: WorkflowTemplate
+metadata:
+  name: conversation.reply
+  domain: software
+  version: 4
+spec:
+  defaults:
+    permissions: read_only
+    limits: { max_cost_usd: 5, max_minutes: 5, max_gate_retries: 0 }
+  artifacts:
+    intent:
+      type: meta/thread_action
+      schema:
+        type: object
+        properties:
+          action:
+            type: string
+            enum:
+              - answer
+              - blocked
+              - work
+              - clarify
+              - change
+              - guide
+              - retry
+              - cancel
+              - close
+              - reopen
+              - replace
+              - merge
+          message: { type: string }
+          pull: { type: integer }
+        required: [action, message, pull]
+    result:
+      type: meta/thread_result
+      schema:
+        type: object
+        properties:
+          outcome: { type: string, enum: [completed, blocked] }
+          message: { type: string }
+          files: { type: array, items: { type: string } }
+          share: { type: array, items: { type: string } }
+        required: [outcome, message, files, share]
+    report: { type: attachment/txt }
+    table: { type: attachment/csv }
+  gates:
+    secret_scan: { kind: builtin.secret_scan, enforcement: hard_mandatory }
+  stages:
+    - id: respond
+      kind: agent
+      agent: respond
+      outputs: [intent]
+    - id: produce
+      kind: agent
+      agent: produce
+      when: "intent.action == 'work'"
+      inputs: [intent]
+      outputs: [result, report, table]

@@ -693,6 +693,7 @@ export function createReviewBridge(options: ReviewBridgeOptions) {
   }
 
   return {
+    pollRun,
     /** One pass over the active runs. Returns how many decisions were recorded. */
     async poll(): Promise<number> {
       let decided = 0;

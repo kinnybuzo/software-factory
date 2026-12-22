@@ -1,11 +1,12 @@
 import { join } from "node:path";
 import { compile as compileCel, evaluate as evaluateCel, fromValue } from "@agentrail/cel";
-import type { Admission, Integrations, WorkflowsResponse } from "@agentrail/contracts";
+import type { Admission, FactorySpec, Integrations, WorkflowsResponse } from "@agentrail/contracts";
 import { createGitHubClient, type GitHubClient } from "@agentrail/github";
 import { repository, type WorkSourceConfig } from "@agentrail/intake";
 import { createLinearClient, LINEAR_EFFECTOR_SHAPES } from "@agentrail/linear";
 import type { PriceInput } from "@agentrail/model-proxy";
 import { outboundTransport } from "@agentrail/net/outbound-transport";
+import { slackWebApi } from "@agentrail/slack";
 import {
   type CompiledFactory,
   type CompiledWorkflow,
@@ -144,7 +145,11 @@ export async function loadAgentsConfig(
     | {
         metadata?: { name?: string };
         spec?: {
-          intake?: { sources?: WorkSourceConfig[]; admission?: Admission };
+          intake?: {
+            sources?: WorkSourceConfig[];
+            admission?: Admission;
+            conversations?: NonNullable<FactorySpec["intake"]>["conversations"];
+          };
           integrations?: Integrations;
         };
       }
@@ -214,6 +219,62 @@ export async function loadAgentsConfig(
       ? planServeWorkers(args, input.stateDir, input.cwd ?? process.cwd(), rt.serveWorkers)
       : undefined);
 
+  const threads = factoryDoc?.spec?.intake?.conversations;
+  const workflow = threads?.workflow;
+  const optedIn = new Set(intakeSources.filter((s) => s.conversations).map((s) => s.id));
+  for (const s of intakeSources) {
+    if (
+      s.conversations &&
+      (!workflow || !s.id || !["github.issue_comment", "slack.app_mention"].includes(s.type))
+    )
+      return fail(
+        "conversations requires a named Slack mention or GitHub comment source and a thread workflow",
+      );
+    if (
+      s.conversations &&
+      s.type === "github.issue_comment" &&
+      !s.filter?.repo &&
+      !Array.isArray(s.filter?.labels)
+    )
+      return fail("GitHub conversations require a repository or label filter");
+  }
+  if (threads && !optedIn.size) warn("No intake source enables conversations.");
+  let botUser = env.FACTORY_SLACK_BOT_USER_ID;
+  if (threads && workflow) {
+    const w = factory.workflows.find((w) => w.pin.name === workflow);
+    if (!w) return fail(`Unknown thread workflow: ${workflow}`);
+    for (const stage of w.definition.spec.stages) {
+      if (stage.kind === "agent") {
+        const permission =
+          stage.permissions ??
+          w.agents[stage.agent ?? stage.id]?.meta.permissions ??
+          w.definition.spec.defaults?.permissions ??
+          w.factoryDefaults.permissions ??
+          "read_only";
+        if (permission === "read_only") continue;
+      } else if (["gate", "approval", "verify_live"].includes(stage.kind)) continue;
+      return fail(`Thread workflow ${workflow} must be read-only (stage ${stage.id})`);
+    }
+    if (threads.actions && !plan) warn("Thread actions require a team coordinator.");
+    if (threads.actions && threads.triage === "source")
+      warn("Thread actions take precedence over source triage.");
+    if (
+      integrations.slack &&
+      intakeSources.some((s) => s.type === "slack.app_mention" && optedIn.has(s.id))
+    ) {
+      const auth = await slackWebApi({ ...integrations.slack, fetch: transport }).identity();
+      if (
+        !auth.ok ||
+        auth.value.team_id !== integrations.slack.team ||
+        typeof auth.value.user_id !== "string" ||
+        (botUser && botUser !== auth.value.user_id)
+      )
+        return fail(
+          "Slack auth.test must confirm the configured team and bot user for conversations",
+        );
+      botUser = auth.value.user_id;
+    }
+  }
   // 2. Where agents may run.
   const sandboxes = agentSandboxes({
     devLocal: args.devUnsafeLocalSandbox === true,
@@ -337,6 +398,9 @@ export async function loadAgentsConfig(
 
   return {
     documents,
+    threads,
+    optedIn,
+    botUser,
     effectorNames,
     factoryDir,
     factoryDoc,

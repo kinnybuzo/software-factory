@@ -64,3 +64,7 @@ until a person retries it under the same key. An effector that requires approval
 
 The shared [workflow contract](../workflow/src/contract.ts) defines the request,
 result, and approval binding.
+
+For a line reply, `github.comment` uses `reviewCommentId` and matches the bot marker on that root. It cannot combine review replies with issue status updates.
+
+The coordinator binds the internal `github.set_draft_state` helper to one authorized conversation. It uses the same registry for owner and key validation and per-key serialization. It looks up the live draft before a change and verifies the response. Workflows cannot request arbitrary draft changes. The coordinator records the request and its disposition through `recordIntake`. Only the engine records workflow effect outcomes.

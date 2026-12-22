@@ -184,6 +184,9 @@ export function createGeminiDriver(options: Omit<ExecDriverOptions, "protocol">)
         "-p",
         "",
       ];
+      // Gemini splits this argument at commas. Never grant additional roots.
+      const input = spec.isolation?.inputDir;
+      if (input && !input.includes(",")) args.push("--include-directories", input);
       if (spec.model) args.push("--model", spec.model);
       if (resumeSessionId) args.push("--resume", resumeSessionId);
       return {

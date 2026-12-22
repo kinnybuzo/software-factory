@@ -16,6 +16,8 @@ export interface WorkerArgs {
   pools: string[];
   /** Agent attempts at once (default 1). */
   capacity: number;
+  /** Local price table for harnesses reporting usage without a dollar cost. */
+  prices?: string;
   /** Where its outbox and blob cache live (default `.factory-local/worker`). */
   stateDir?: string;
   /** Its node id over a Unix socket (default: kept in the state directory, from the host name). */
@@ -139,6 +141,13 @@ export function parseWorkerArgs(argv: readonly string[]): WorkerParsed {
         args.caFile = raw;
         break;
       }
+      case "--prices": {
+        const path = value();
+        if (!path || path.startsWith("-"))
+          return { ok: false, message: "--prices requires a path" };
+        args.prices = path;
+        break;
+      }
       case "--pool": {
         const v = value();
         if (!v || !/^[a-z0-9][a-z0-9_-]{0,62}$/i.test(v))
@@ -228,7 +237,7 @@ export function parseWorkerArgs(argv: readonly string[]): WorkerParsed {
 }
 
 export const WORKER_USAGE_LINE =
-  "factory worker --coordinator <unix:<socket> | host[:port]> --pool <name>... [--capacity <n>] [--state-dir <dir>] [--node <id>] [--tailnet-socket <path> --relay <origin>] [--model-proxy <origin>] [--preview-ports <from-to>] [--dev-unsafe-local-sandbox] [--ready-json]";
+  "factory worker --coordinator <unix:<socket> | host[:port]> --pool <name>... [--capacity <n>] [--prices <file>] [--state-dir <dir>] [--node <id>] [--tailnet-socket <path> --relay <origin>] [--model-proxy <origin>] [--preview-ports <from-to>] [--dev-unsafe-local-sandbox] [--ready-json]";
 
 export const WORKER_USAGE = `worker    Run agent attempts for a team's coordinator (factory up --serve-workers). It claims
           attempts in its pools, runs each in a sandbox here, renews its lease, and reports
@@ -241,6 +250,7 @@ worker options:
                      its tailnet host name (with --tailnet-socket).
   --pool <name>      A pool this worker serves (repeatable). The coordinator grants only the
                      pools its configuration (or the tailnet grant) allows.
+  --prices <file>    Use the coordinator's price table format to estimate cost from token usage.
   --capacity <n>     Agent attempts at once (default 1).
   --state-dir <dir>  Its outbox and blob cache (default .factory-local/worker).
   --node <id>        Its node id on a Unix socket (default: from the host name, kept in the

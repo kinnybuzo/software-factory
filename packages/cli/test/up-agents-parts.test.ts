@@ -7,6 +7,7 @@ import { serveNode } from "@agentrail/server/serve-node";
 import { openSqlite } from "@agentrail/store";
 import type { AgentStageRequest, CompiledWorkflow, RunView } from "@agentrail/workflow";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { runAsync } from "../src/main.ts";
 import { startUp, type UpRuntime } from "../src/up.ts";
 import { agentLoader, workerId } from "../src/up-agents.ts";
 import { every } from "../src/up-agents-runtime.ts";
@@ -22,6 +23,7 @@ import {
   LOCAL_REFUSAL,
   poolRefusal,
 } from "../src/up-sandboxes.ts";
+import { memorySecretStore } from "../src/up-secrets.ts";
 import { otlpEndpoint, runTelemetry } from "../src/up-telemetry.ts";
 
 const sqliteOpen = (
@@ -962,6 +964,115 @@ ${pools}
     demo: false,
     agents: true,
   } as const;
+
+  async function threadFactory(workflow: string, type = "slack.app_mention", opted = true) {
+    const name = workflow === "write" ? "write" : "ask";
+    const doc = `apiVersion: factory/v1beta1
+kind: Factory
+metadata: { name: acme }
+spec:
+  integrations: { slack: { team: T012345 } }
+  intake:
+    conversations: { workflow: ${workflow} }
+    sources:
+      - id: questions
+        type: ${type}
+        conversations: ${opted}
+        filter: { channel: C012345, repo: acme/widget }
+        workflow: ${name}
+  pools:
+    main: { providers: [{ type: docker, isolation: container }] }
+  routing: [{ default: main }]
+  defaults: { runner: default, harness: claude-code }
+`;
+    return factory({
+      "factory.yaml": doc,
+      "runners/default.yaml": runner,
+      "workflows/ask.yaml": `apiVersion: factory/v1beta1
+kind: WorkflowTemplate
+metadata: {name: ${name}, version: 1, domain: software}
+spec:
+  artifacts: { plan: { type: text/markdown } }
+  stages:
+    - {id: plan, kind: agent, agent: plan, permissions: ${workflow === "write" ? "workspace_write" : "read_only"}, outputs: [plan]}
+`,
+    });
+  }
+  function slackRuntime(cwd: string, team: string, bot = "U012345") {
+    const calls: string[] = [];
+    const runtime: UpRuntime = {
+      ...rt(cwd),
+      agents: {
+        env: { FACTORY_SLACK_BOT_USER_ID: "U012345" },
+        secrets: memorySecretStore({
+          "slack.app_token": "test-token-app",
+          "slack.bot_token": "test-token-bot",
+        }),
+        transport: async (url) => {
+          calls.push(url.pathname);
+          return Response.json({ ok: true, team_id: team, user_id: bot });
+        },
+      },
+    };
+    return { runtime, calls };
+  }
+
+  it("checks the conversation workflow during validation and startup", async () => {
+    const cwd = await threadFactory("missing");
+    const report = await runAsync(["validate", "--json"], { cwd });
+    expect(JSON.parse(report.stdout).problems).toContainEqual(
+      expect.objectContaining({
+        code: "unknown-workflow",
+        pointer: "/spec/intake/conversations/workflow",
+      }),
+    );
+    const { runtime, calls } = slackRuntime(cwd, "T012345");
+    expect(await startUp(args, runtime)).toMatchObject({
+      ok: false,
+      message: expect.stringMatching(/Unknown thread workflow: missing/),
+    });
+    expect(calls).toEqual([]);
+  });
+  it("rejects a write-capable conversation workflow and unsupported sources", async () => {
+    for (const [workflow, type, reason] of [
+      ["write", "slack.app_mention", /must be read-only/],
+      ["ask", "slack.command", /named Slack mention or GitHub comment/],
+    ] as const) {
+      const { runtime, calls } = slackRuntime(await threadFactory(workflow, type), "T012345");
+      expect(await startUp(args, runtime)).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(reason),
+      });
+      expect(calls).toEqual([]);
+    }
+  });
+  it("authenticates only opted-in Slack sources and checks both team and bot", async () => {
+    for (const [team, bot, opted, reason] of [
+      ["T099999", "U012345", true, /Slack auth.test/],
+      ["T012345", "U099999", true, /Slack auth.test/],
+      ["T012345", "U012345", true, /egress gateway/],
+      ["T099999", "U099999", false, /egress gateway/],
+    ] as const) {
+      const { runtime, calls } = slackRuntime(
+        await threadFactory("ask", "slack.app_mention", opted),
+        team,
+        bot,
+      );
+      expect(await startUp(args, runtime)).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(reason),
+      });
+      expect(calls).toEqual(opted ? ["/api/auth.test"] : []);
+      if (team === "T012345" && bot === "U012345") {
+        const check = await runAsync(["validate", "--json"], { cwd: runtime.cwd });
+        expect(
+          JSON.parse(check.stdout).problems.filter(
+            (p: { severity: string }) => p.severity === "error",
+          ),
+        ).toEqual([]);
+      }
+    }
+  });
 
   it("refuses Docker sandboxes until the egress gateway exists", async () => {
     const root = await factory({

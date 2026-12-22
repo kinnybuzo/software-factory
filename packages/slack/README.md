@@ -36,3 +36,7 @@ The factory's Slack app over Socket Mode (P2-26; ADR-0015 and ADR-0016). Wiring 
 - Every payload shape against a live workspace (envelopes, `block_actions`, slash commands, Enterprise Grid ids).
 - Whether Slack redelivers an unacknowledged envelope under the same `envelope_id`, and whether its payload is byte-identical (the slash command event key is the payload's digest).
 - The 3-second limit for Socket Mode acknowledgements: the Socket Mode guide doesn't state it; it is Slack's limit for slash commands and interactions over HTTP.
+
+## Optional thread conversations
+
+An enabled mention source admits a thread before fetching history. Reactions and assistant status have separate retry state. The thread publisher updates its own approval card while the notification outbox manages the Inbox card. See the [configuration and migration guide](../../examples/thread-conversations/README.md).

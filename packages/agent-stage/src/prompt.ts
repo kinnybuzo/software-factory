@@ -6,8 +6,10 @@
  * Work items and earlier stages' outputs come from people and agents outside
  * this stage, so they are fenced and marked as data.
  */
+
 import type { Permissions } from "@agentrail/contracts";
 import { type AgentStageRequest, type ProducedArtifact, SPAWN_LIMITS } from "@agentrail/workflow";
+import { attachmentSection } from "./attachments.ts";
 import {
   CONTEXT_HEADING,
   fence,
@@ -32,6 +34,7 @@ export type PromptInput = { artifact: ProducedArtifact; text?: string; truncated
 
 export type PromptContext = {
   request: AgentStageRequest;
+  attachmentWarning?: string;
   outputs: readonly PlannedOutput[];
   inputs: readonly PromptInput[];
   /** The branch the checkout is on, and the commit it starts from. */
@@ -167,6 +170,16 @@ function workspaceSection(ctx: PromptContext, permissions: Permissions): string 
 
 function outputLine(output: PlannedOutput): string {
   switch (output.kind) {
+    case "attachment":
+      return (
+        "- Optional: only when requested, save the generated result as " +
+        output.file +
+        " (" +
+        output.mediaType +
+        ", up to " +
+        output.maxBytes +
+        " bytes). Never include secrets, private data or unrelated files."
+      );
     case "triage":
       return [
         `- \`${output.name}\` (${output.type}): write one JSON object to \`${output.file}\` with these fields:`,
@@ -235,6 +248,8 @@ export function initialPrompt(ctx: PromptContext): string {
     workItemSection(request),
     renderContextSection(request.context?.pack, request.profile?.spec.context.budget_tokens),
     renderIntentBriefingSection(request.context?.briefing),
+    attachmentSection(request.attachments),
+    ctx.attachmentWarning,
     inputsSection(ctx.inputs),
     feedbackSection(request),
     answerSection(request),
@@ -256,6 +271,8 @@ export function resumePrompt(ctx: PromptContext): string {
     answerSection(request),
     feedbackSection(request),
     renderIntentBriefingSection(request.context?.briefing),
+    attachmentSection(request.attachments),
+    ctx.attachmentWarning,
     inputsSection(ctx.inputs),
     workspaceSection(ctx, request.permissions),
     outputsSection(ctx.outputs),

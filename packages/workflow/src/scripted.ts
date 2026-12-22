@@ -19,6 +19,7 @@ import type {
   Usage,
 } from "@agentrail/contracts";
 import type { ResumeBundle } from "@agentrail/harness";
+import { attachmentFormat } from "./attachments.ts";
 import { digestOf, gitChangeHash, sha256Hex } from "./canonical.ts";
 import type {
   AgentStageExecutor,
@@ -124,6 +125,8 @@ export function scriptedExecutor(options: ScriptedExecutorOptions): ScriptedExec
   async function produce(req: AgentStageRequest): Promise<ProducedArtifact[]> {
     const out: ProducedArtifact[] = [];
     for (const o of req.outputs) {
+      // Optional media should only come from a real capture, never placeholder Markdown.
+      if (attachmentFormat(o.type)) continue;
       if (o.type === "git/change") {
         const branch = req.stage.branch === undefined ? "" : `:${req.stage.branch}`;
         const headSha = sha256Hex(
