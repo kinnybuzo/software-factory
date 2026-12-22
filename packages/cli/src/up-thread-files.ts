@@ -116,7 +116,7 @@ export function threadFiles(stateDir: string) {
           }
           continue;
         }
-        const result = await downloadUpload(c, source, remaining, signal, item.repo);
+        const result = await downloadUpload(c, source, remaining, signal);
         const meta = { name: result.name, ...(source.origin ? { origin: source.origin } : {}) };
         if ("unavailable" in result) {
           files.push({ ...meta, unavailable: result.unavailable });

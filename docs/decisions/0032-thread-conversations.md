@@ -43,9 +43,11 @@ A separate `thread-actions` stream with a catalog writer exception would let a c
 
 Closing or reopening a draft needs a verified run binding and a fresh actor check. The coordinator uses the GitHub effector registry with that binding. A general workflow operation would accept stage parameters that cannot prove the requester or the target. The helper rechecks the draft on retry. GitHub cannot atomically require the observed head for that state change.
 
-## Not verified
+## Verification and limits
 
-Earlier live tests covered one local worker. The protocol tests exercise driver configuration. A local Codex sandbox and the Pi read tool could read staged files. Each deployed sandbox and model combination still needs a smoke test. ACP depends on the external agent. In a private GitHub test the App could read a rendered image but got 404 for TXT, CSV and PDF uploads. An optional coordinator-only user credential and a repository- and file-bound redirect allowed all three documents to reach a local sandbox. GitHub can change that redirect format. Independent human approval and GitHub Enterprise media delivery remain unverified.
+Earlier live tests covered one local worker. The protocol tests exercise driver configuration. A local Codex sandbox and the Pi read tool could read staged files. Each deployed sandbox and model combination still needs a smoke test. ACP depends on the external agent. Independent human approval and GitHub Enterprise media delivery remain unverified.
+
+Private GitHub uploads are supported only for images with a signed URL in the rendered message. In a private repository the App could read a PNG, while TXT, CSV and PDF downloads returned 404 and were reported as inaccessible.
 
 ## Decision
 
