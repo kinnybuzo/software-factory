@@ -7,7 +7,7 @@
  *
  * | Configured by | Wires | Secrets |
  * |---|---|---|
- * | `intake.conversations` and opted-in sources | thread workflow, actions, uploads and results | existing provider credentials |
+ * | `intake.conversations` and opted-in sources | thread workflow, actions, uploads and results | existing provider credentials and optional `github.attachments_token` for private files |
  * | `integrations.slack` (`team`) | the Slack app (up-people.ts) | `slack.app_token`, `slack.bot_token` |
  * | a `sentry.*`, `pagerduty.*` or `linear.*` intake source with an id | push intake (up-intake.ts): the webhook listener (`--hooks-port`), the relay | `intake.<source>.signing_secret` (one per line, for rotation) |
  * | `github.issue_comment` with an id | GitHub polling and signed webhooks | optional `intake.<source>.signing_secret` for webhooks |
@@ -65,6 +65,7 @@ export type WebPushSettings = { subject: string; privateKey: webcrypto.JsonWebKe
 export type WebhookSettings = { id: string; url: string; secret: Uint8Array };
 
 export type IntegrationSettings = {
+  githubAttachmentToken?: () => Promise<string | undefined>;
   slack?: SlackSettings;
   /** The push sources (Sentry, PagerDuty, Linear, GitHub comments) and their signing secrets. */
   push?: {
@@ -248,6 +249,10 @@ export async function loadIntegrations(input: {
       throw new Error(
         `integrations.relay names the intake source ${id}, which isn't a Sentry or PagerDuty source in factory.yaml`,
       );
+  // Read the separate user credential only on a private file lookup. Never
+  // replace the GitHub App used for intake, review or repository writes.
+  if (push.some((s) => s.type === GITHUB_ISSUE_COMMENT && s.conversations))
+    out.githubAttachmentToken = () => secrets().get("github.attachments_token");
   if (push.length) {
     const ids = [...new Set(push.map((s) => s.id).filter((id): id is string => !!id))];
     const sourceSecrets: SourceSecrets[] = [];

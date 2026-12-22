@@ -1,6 +1,6 @@
 # ADR-0032: Inputs and supplementary outputs on conversation turns
 
-- **Status:** proposed
+- **Status:** accepted for this fork
 - **Date:** 2026-12-22
 - **Task:** Thread conversations · **Author:** Codex
 - **Related decisions:** ADR-0009, ADR-0014, ADR-0018
@@ -21,9 +21,9 @@ How can a worker read thread uploads and return selected files without receiving
 
 `bun test packages/workflow/test/{dispatch-request-options,thread-intent}.test.ts packages/agent-stage/test/{attachments,result-files}.test.ts packages/cli/test/up-thread-files.test.ts` covers a legacy worker, file staging, pins, expiry, supplementary files and a missing primary output. A local team worker read the original PNG and CSV from a prior Slack message. Its byte counts and digest prefixes matched the coordinator's files.
 
-## Proposed contract
+## Accepted contract
 
-The contract owner must accept these changes before merge. The schema and worker changes form one compatibility decision.
+The fork adopts the schema and worker changes together.
 
 - `schemas/v1beta1/factory.schema.json` adds `spec.intake.conversations` and the `conversations` opt-in on each supported source. `packages/contracts/src/generated/factory.ts` is regenerated from it. The block chooses the workflow, actions, triage, input scope, result delivery and approval cards. Absent configuration preserves ordinary intake. Upgrade validators and coordinators before publishing the block to a deployment.
 - The conversation workflow uses a plain name. The reference check already resolves `**.workflow`, including this field. The loader selects a compiled workflow by name and checks stage permissions. A pinned reference would require corresponding loader support.
@@ -45,8 +45,8 @@ Closing or reopening a draft needs a verified run binding and a fresh actor chec
 
 ## Not verified
 
-Earlier live tests covered one local worker. The protocol tests exercise driver configuration. A local Codex sandbox and the Pi read tool could read staged files. Each deployed sandbox and model combination still needs a smoke test. ACP depends on the external agent. Private GitHub document uploads may be inaccessible. Independent human approval and GitHub Enterprise media delivery remain unverified.
+Earlier live tests covered one local worker. The protocol tests exercise driver configuration. A local Codex sandbox and the Pi read tool could read staged files. Each deployed sandbox and model combination still needs a smoke test. ACP depends on the external agent. In a private GitHub test the App could read a rendered image but got 404 for TXT, CSV and PDF uploads. An optional coordinator-only user credential and a repository- and file-bound redirect allowed all three documents to reach a local sandbox. GitHub can change that redirect format. Independent human approval and GitHub Enterprise media delivery remain unverified.
 
-## Open questions
+## Decision
 
-The contract owner needs to review the schema, generated types, worker compatibility and supplementary output invariant. This proposal records no maintainer approval.
+**Go for this fork.** The fork owner accepts the configuration schema, generated types, worker capability and supplementary output rules as described above. Upstream adoption requires a separate decision by the AgentRail contract owner.

@@ -240,3 +240,94 @@ it("reports inaccessible GitHub files without forwarding installation credential
   expect(requests).toEqual([[upload, false, "manual"]]);
   expect(result).toMatchObject({ unavailable: "inaccessible" });
 });
+
+const signed =
+  "https://objects.githubusercontent.com/github-production-repository-file-abc/789/123?X-Amz-Signature=fixture";
+
+async function documentDownload(
+  options: {
+    body?: string;
+    repo?: string;
+    location?: string;
+    status?: number;
+    publicFile?: boolean;
+    limit?: number;
+  } = {},
+) {
+  const [file] = githubUploads(comment, `[facts](${upload})`);
+  if (!file) throw Error("missing file");
+  const requests: unknown[] = [];
+  const source = createGitHubClient({
+    baseUrl: "https://api.github.example",
+    tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-app" }) },
+    fetch: async (url, init) => {
+      requests.push([url.pathname, new Headers(init.headers).get("authorization")]);
+      return Response.json(
+        url.pathname === `/repos/${comment}`
+          ? { body: options.body ?? upload }
+          : { id: 789, full_name: "example/repo" },
+      );
+    },
+  });
+  const result = await downloadUpload(
+    {
+      github: source,
+      githubAttachmentToken: async () => "test-token-files",
+      transport: async (url, init) => {
+        const auth = new Headers(init.headers).get("authorization");
+        requests.push([url.href, auth, init.redirect]);
+        if (url.href !== upload || options.publicFile) return new Response("csv");
+        if (!auth) return new Response(null, { status: 404 });
+        return new Response(null, {
+          status: options.status ?? 302,
+          headers: { Location: options.location ?? signed },
+        });
+      },
+    },
+    file,
+    options.limit ?? 100,
+    new AbortController().signal,
+    options.repo ?? "example/repo",
+  );
+  return { requests, result };
+}
+
+it("keeps the private document grant on GitHub and preserves public downloads and size limits", async () => {
+  const { requests, result } = await documentDownload();
+  expect(requests).toEqual([
+    [upload, null, "manual"],
+    [`/repos/${comment}`, "Bearer test-token-app"],
+    ["/repos/example/repo", "Bearer test-token-app"],
+    [upload, "Bearer test-token-files", "manual"],
+    [signed, null, "error"],
+  ]);
+  expect(result).toMatchObject({ name: "facts.csv", bytes: Buffer.from("csv") });
+  expect((await documentDownload({ limit: 2 })).result).toMatchObject({ unavailable: "limit" });
+  expect((await documentDownload({ publicFile: true })).requests).toEqual([
+    [upload, null, "manual"],
+  ]);
+});
+
+it("requires a live source and matching work repository before sending a user credential", async () => {
+  for (const options of [{ body: `${upload}2` }, { repo: "another/repo" }]) {
+    const { requests, result } = await documentDownload(options);
+    expect(JSON.stringify(requests)).not.toContain("test-token-files");
+    expect(result).toMatchObject({ unavailable: "inaccessible" });
+  }
+});
+
+it("rejects denied access and foreign, unsigned or mismatched private file redirects before fetching bytes", async () => {
+  for (const options of [
+    { status: 404 },
+    { status: 200 },
+    { location: signed.replace("789", "987") },
+    { location: signed.replace("/123", "/234") },
+    { location: signed.replace("objects.", "foreign.") },
+    { location: signed.replace("objects.", "user@objects.") },
+    { location: signed.split("?")[0] as string },
+  ]) {
+    const { requests, result } = await documentDownload(options);
+    expect(requests.at(-1)).toEqual([upload, "Bearer test-token-files", "manual"]);
+    expect(result).toMatchObject({ unavailable: "inaccessible" });
+  }
+});

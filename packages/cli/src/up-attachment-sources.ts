@@ -8,6 +8,7 @@ export type Upload = ({ slack: string } | { path: string; asset: string; name: s
 
 export type Connections = {
   github: GitHubClient;
+  githubAttachmentToken?: () => Promise<string | undefined>;
   slack?: { botToken: string };
   transport: (url: URL, init: RequestInit) => Promise<Response>;
 };
@@ -101,11 +102,69 @@ async function githubFile(
   return { url: upload, name };
 }
 
+// GitHub's file links have no repository in the URL. Check the live source
+// with the App and the signed object's repository and file IDs before reading
+// any bytes with the optional user grant. Never forward it to object storage.
+async function privateDocument(
+  c: Connections,
+  file: Extract<Upload, { path: string }>,
+  url: URL,
+  repo: string,
+  signal: AbortSignal,
+) {
+  const match = /^files\/([0-9]+)\/[\w.%+-]+$/.exec(file.asset);
+  const source = /^([\w.-]+\/[\w.-]+)\/(?:issues\/[0-9]+|(?:issues|pulls)\/comments\/[0-9]+)$/.exec(
+    file.path,
+  );
+  if (!match || source?.[1]?.toLowerCase() !== repo.toLowerCase()) throw Error();
+  const token = await c.githubAttachmentToken?.();
+  if (!token) throw Error();
+  const original = await c.github.request(`repos/${file.path}`, record, { signal });
+  if (
+    !original.ok ||
+    typeof original.value.body !== "string" ||
+    !githubUploads(file.path, original.value.body).some(
+      (u) => "asset" in u && u.asset === file.asset,
+    )
+  )
+    throw Error();
+  const project = await c.github.request(`repos/${repo}`, record, { signal });
+  if (
+    !project.ok ||
+    !Number.isSafeInteger(project.value.id) ||
+    String(project.value.full_name).toLowerCase() !== repo.toLowerCase()
+  )
+    throw Error();
+  const response = await c.transport(url, {
+    signal,
+    redirect: "manual",
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  await response.body?.cancel();
+  if (response.status !== 302) throw Error();
+  const target = new URL(response.headers.get("location") ?? "");
+  const ids = /^\/github-production-repository-file-[a-z0-9]+\/([0-9]+)\/([0-9]+)$/.exec(
+    target.pathname,
+  );
+  if (
+    target.origin !== "https://objects.githubusercontent.com" ||
+    target.username ||
+    target.password ||
+    !target.searchParams.get("X-Amz-Signature") ||
+    !ids ||
+    ids[1] !== String(project.value.id) ||
+    ids[2] !== match[1]
+  )
+    throw Error();
+  return c.transport(target, { signal, redirect: "error" });
+}
+
 export async function downloadUpload(
   c: Connections,
   file: Upload,
   remaining: number,
   cancel: AbortSignal,
+  repo?: string,
 ) {
   let name = "slack" in file ? file.slack : file.name;
   const signal = AbortSignal.any([cancel, AbortSignal.timeout(12_000)]);
@@ -126,6 +185,15 @@ export async function downloadUpload(
       redirect: "manual",
     });
     if (
+      res.status === 404 &&
+      repo &&
+      c.githubAttachmentToken &&
+      "asset" in file &&
+      file.asset.startsWith("files/")
+    ) {
+      await res.body?.cancel();
+      res = await privateDocument(c, file, source.url, repo, signal);
+    } else if (
       source.url.origin === "https://github.com" &&
       [301, 302, 303, 307, 308].includes(res.status)
     ) {

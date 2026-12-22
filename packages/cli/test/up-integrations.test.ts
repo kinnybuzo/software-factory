@@ -146,7 +146,10 @@ const tracker: Integrations["mcp"] = {
 describe("loadIntegrations", () => {
   const load = async (
     integrations: Integrations | undefined,
-    options: { profile?: boolean; sources?: { id?: string; type: string; filter?: object }[] } = {},
+    options: {
+      profile?: boolean;
+      sources?: { id?: string; type: string; conversations?: boolean; filter?: object }[];
+    } = {},
     secrets = memorySecretStore(),
   ) =>
     loadIntegrations({
@@ -157,6 +160,22 @@ describe("loadIntegrations", () => {
       secrets: () => secrets,
       hooks: true,
     });
+
+  it("looks up the optional file grant only for opted-in GitHub conversations and follows rotation", async () => {
+    const secrets = memorySecretStore();
+    const source = { id: "comments", type: "github.issue_comment" };
+    expect(
+      (await load(undefined, { sources: [source] }, secrets)).githubAttachmentToken,
+    ).toBeUndefined();
+    const settings = await load(
+      undefined,
+      { sources: [{ ...source, conversations: true }] },
+      secrets,
+    );
+    expect(await settings.githubAttachmentToken?.()).toBeUndefined();
+    await secrets.set("github.attachments_token", "test-token-files");
+    expect(await settings.githubAttachmentToken?.()).toBe("test-token-files");
+  });
 
   it("makes the MCP and VAPID keys once, and reads the same ones at the next start", async () => {
     const secrets = memorySecretStore();

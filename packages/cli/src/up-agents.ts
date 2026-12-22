@@ -514,6 +514,10 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     config.threads?.workflow && config.threads.attachments && config.threads.attachments !== "off"
       ? threadInputs.resolver({
           github,
+          ...(host === "github.com" &&
+            integrations.githubAttachmentToken && {
+              githubAttachmentToken: integrations.githubAttachmentToken,
+            }),
           transport,
           ...(integrations.slack ? { slack: integrations.slack } : {}),
         })
