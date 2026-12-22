@@ -39,6 +39,8 @@ This configuration answers questions in the selected sources. Ordinary mentions 
 
 For Slack, link the requester, invite the bot, subscribe to `app_mention` and the relevant `message.groups` or `message.channels` events, and grant mention read, history and chat write access. The coordinator verifies the workspace and bot through `auth.test`. For GitHub, grant read access to the repository and write access to the relevant issues and pull requests. Scope conversational sources with a repository or labels. Polling and signed issue comment webhooks share the same command parser and admission record.
 
+If a request was rejected with `requester_not_admitted`, grant the missing access and send a new Slack message or GitHub comment. Redelivering the original event keeps its [saved decision](../../packages/intake/README.md).
+
 Run `factory validate`, restart the coordinator with matching workers and try a private thread. State a quantity in its parent, add a conversion rule in a reply, then invite the bot to calculate the result. Correct the quantity without tagging it. Expect silence in unrelated threads until invited.
 
 ## Behavior

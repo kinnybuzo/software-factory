@@ -36,6 +36,20 @@ it("keeps literal code and redacts credentials while escaping mentions in prose"
     expect(reply).not.toContain("<!-- forged");
   }
 });
+
+it("escapes prose after a one-line code span without changing the code", () => {
+  const span = "```npm test```";
+  const input = `${span}\n**Ask** @octocat or @acme/maintainers <b>now</b>`;
+  expect(threadText("github", input)).toBe(
+    `${span}\n**Ask** @\u200boctocat or @\u200bacme/maintainers &lt;b>now&lt;/b>`,
+  );
+  expect(threadText("slack", input)).toBe(
+    `${span}\n*Ask* @\u200boctocat or @\u200bacme/maintainers &lt;b&gt;now&lt;/b&gt;`,
+  );
+  const tildes = "~~~lang`name\n@literal <b>\n~~~";
+  expect(threadText("github", tildes)).toBe(tildes);
+});
+
 const dashboard = "https://factory.example";
 const postTs = "1700000099.000101";
 const root = "1700000000.000100";

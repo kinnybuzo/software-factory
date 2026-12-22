@@ -30,7 +30,8 @@ export function threadText(kind: Target["kind"], message: string) {
         if (mark?.[1]?.startsWith(fence) && !mark[2]?.trim()) fence = undefined;
         return line;
       }
-      if (mark?.[1] && (!slack || mark[1][0] === "`")) {
+      // A backtick fence cannot have a backtick in its info string.
+      if (mark?.[1] && (mark[1][0] === "`" ? !mark[2]?.includes("`") : !slack)) {
         fence = mark[1];
         return line;
       }
