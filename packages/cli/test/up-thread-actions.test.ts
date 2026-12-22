@@ -220,6 +220,7 @@ describe("thread actions", () => {
     expect(tasks[0]).toMatchObject({
       workflow: route.workflow,
       dedupeKey: "thread:r_turn",
+      source: { type: "github.issue_comment" },
       requester,
       repo,
     });
@@ -269,4 +270,27 @@ it("accepts guidance after ordinary progress but never retargets a stale cancell
   });
   await service.execute(turn, route, { action: "retry", ...message });
   expect(writes).toEqual(["r_one guide thread:r_turn", "r_one retry thread:r_turn"]);
+});
+
+it("treats canonical repository casing as the same repository without relaxing refs", async () => {
+  const { original, turn, service } = setup();
+  const git = original.artifacts.change?.git;
+  if (!git) throw Error("missing git");
+  git.repo = "Acme/App";
+  expect(
+    await service.execute(turn, route, { action: "close", pull: 7, message: "close it" }),
+  ).toMatchObject({ message: "Draft #7 is closed." });
+});
+it("asks for a target before trying to authorize an unbound action", async () => {
+  const { turn, service } = setup();
+  for (const action of ["close", "reopen", "merge", "clarify"] as const)
+    expect(
+      (
+        await service.execute(
+          turn,
+          { identity: route.identity, workflow: route.workflow },
+          { action, message: "question", pull: 0 },
+        )
+      ).message,
+    ).toContain("Which run");
 });

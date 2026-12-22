@@ -49,15 +49,22 @@ export function patchContext(changes: Record<string, unknown>[]) {
 
 // The address comes from authenticated intake. Use full pagination for both
 // history and reconciliation so a partial read cannot duplicate a send.
+export class HistoryUnavailable extends Error {}
 export function threadContext(o: {
   github: GitHubClient;
   login: string;
   slack?: { bot: string; web: SlackWebApi };
-  uploads?: ThreadFiles;
+  uploads?: Pick<ThreadFiles, "bind" | "inherit">;
+  githubUploads?: boolean;
 }) {
   async function gh(path: string) {
     const result = await o.github.request(`repos/${path}`, (v) => v);
-    if (!result.ok) throw Error(`GitHub conversation lookup failed (${result.error.status})`);
+    if (!result.ok) {
+      const status = result.error.status;
+      if (status === 403 || status === 404 || status === 410 || status === 422)
+        throw new HistoryUnavailable("GitHub history is inaccessible");
+      throw Error("GitHub history lookup failed");
+    }
     return result.value;
   }
   // GitHub lists comments oldest first. Never repeat an ambiguous send after
@@ -66,13 +73,16 @@ export function threadContext(o: {
     for (let page = 1; page <= 10; page++) {
       const batch = await gh(`${path}?per_page=100&page=${page}`);
       if (!Array.isArray(batch) || batch.length > 100 || !batch.every(human))
-        throw Error("Incomplete GitHub comment history");
+        throw new HistoryUnavailable("Incomplete GitHub comment history");
       yield* batch;
       if (batch.length < 100) return;
     }
-    throw Error("GitHub comment history exceeds the reconciliation limit");
+    throw new HistoryUnavailable("GitHub comment history exceeds the reconciliation limit");
   }
-  function currentUploads(t: Target, event: IntakeObservation): Upload[] {
+  function currentUploads(
+    t: Target,
+    event: Pick<IntakeObservation, "fields" | "deliveryId" | "body">,
+  ): Upload[] {
     if (!o.uploads) return [];
     if (t.kind === "slack") {
       const ids = event.fields.files;
@@ -82,20 +92,32 @@ export function threadContext(o: {
           )
         : [];
     }
+    if (o.githubUploads === false) return [];
     const id = Number(event.deliveryId.split(":").at(-1));
     if (!Number.isSafeInteger(id)) return [];
     const kind = t.line ? "pulls" : "issues";
     const cmd = (event as GitHubCommentObservation).command;
     return githubUploads(
       `${t.repo}/${kind}/comments/${id}`,
-      cmd.kind === "reply" ? cmd.text : (event.body ?? ""),
+      cmd?.kind === "reply" ? cmd.text : (event.body ?? ""),
     );
   }
-  async function history(t: Target, event: IntakeObservation, uploads: Upload[]) {
+  async function history(
+    t: Target,
+    event: Pick<IntakeObservation, "fields" | "deliveryId">,
+    uploads: Upload[],
+  ) {
     if (t.kind === "slack") {
       if (event.fields.ts === t.root) return "";
       const res = await o.slack?.web.thread?.(t.channel, t.root);
-      if (!res?.ok) throw Error("Slack thread lookup unavailable");
+      if (!res?.ok) {
+        if (
+          res &&
+          ["network", "ratelimited", "internal_error", "service_unavailable"].includes(res.error)
+        )
+          throw Error("Slack history lookup failed");
+        throw new HistoryUnavailable("Slack history is inaccessible or incomplete");
+      }
       if (o.uploads) {
         for (const m of res.value.slice().reverse()) {
           if (m.ts < String(event.fields.ts) && !m.bot)
@@ -111,11 +133,11 @@ export function threadContext(o: {
     }
     const path = `${t.repo}/issues/${t.subject}`;
     const issue = await gh(path);
-    if (!human(issue) || issue.number !== t.subject) throw Error("GitHub subject mismatch");
+    if (!human(issue) || issue.number !== t.subject)
+      throw new HistoryUnavailable("GitHub subject mismatch");
     const current = Number(event.deliveryId.split(":").at(-1));
     const earlier = comments(`${t.line ? `${t.repo}/pulls/${t.subject}` : path}/comments`);
-    if (o.uploads)
-      uploads.push(...githubUploads(path, string(issue.body), "issue or PR description"));
+    const prior: Upload[][] = [];
     const lines = [`${string(issue.title)}\n${string(issue.body)}`];
     // The sandbox checkout is the base branch. Give discussion turns the actual proposed diff.
     let evidence = "";
@@ -129,9 +151,9 @@ export function threadContext(o: {
       if (!Number.isSafeInteger(c.id) || Number(c.id) >= current || !human(c.user)) continue;
       if (t.line && (c.in_reply_to_id ?? c.id) !== t.line) continue;
       if (c.user.type === "Bot" && c.user.login !== o.login) continue;
-      if (o.uploads && c.user.type !== "Bot")
-        uploads.push(
-          ...githubUploads(
+      if (o.uploads && o.githubUploads !== false && c.user.type !== "Bot")
+        prior.push(
+          githubUploads(
             `${t.repo}/${t.line ? "pulls" : "issues"}/comments/${c.id}`,
             string(c.body),
             "earlier reply",
@@ -139,6 +161,11 @@ export function threadContext(o: {
         );
       lines.push(`${string(c.user.login)}: ${string(c.body).replace(/<!--.*?-->/gs, "")}`);
     }
+    if (o.uploads && o.githubUploads !== false)
+      uploads.push(
+        ...prior.reverse().flat(),
+        ...githubUploads(path, string(issue.body), "issue or PR description"),
+      );
     return boundedContext(lines, evidence);
   }
   return { currentUploads, history, comments };

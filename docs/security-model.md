@@ -70,3 +70,9 @@ It tests concrete attack scenarios including:
 - Bypassing model spend or token caps (enforced by the out-of-sandbox model proxy)
 
 To report a security vulnerability privately, see [`SECURITY.md`](../SECURITY.md).
+
+## Conversation boundaries
+
+Only explicitly enabled sources should accept conversation requests. Earlier messages, diffs, filenames and file bytes are untrusted. They confer no role, approval or authority to change a target. The coordinator rechecks the actor and the bound draft before a state change. Thread cards expose their contents to everyone in that thread. Use the Inbox alone for a narrower audience.
+
+Keep input files in the private coordinator cache. Downloads still require a visible reference and a live blob. The server serves PNG, JPEG, MP4 and WebM inline only when the artifact type matches the media type. Other binary content retains the text fallback and the response is sandboxed. A Slack upload creates a separately retained copy. Explicitly review the audience before enabling pre-approval previews. File signatures cannot establish that the content is free of secrets.

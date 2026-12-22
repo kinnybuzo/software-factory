@@ -72,6 +72,7 @@ export interface ReadModelSource {
   listWorkItems(): Promise<WorkItemsResponse>;
   findingsReports?(): Promise<(FindingsReportedPayload & { at: string })[]>;
   restrictedBlob?(hash: string): Promise<boolean>;
+  attachmentType?(hash: string): string | undefined;
   referencesBlob(hash: string): Promise<boolean>;
   hasRun(id: string): Promise<boolean>;
   /** Events after a cursor. `unknown_event_id` when `after` is not in the log. */
@@ -256,6 +257,7 @@ export function projectionSource(
     restrictedRun: projection.restrictedRun,
     restrictedEvent: projection.restrictedEvent,
     restrictedBlob: async (hash) => projection.restrictedBlob(hash),
+    attachmentType: projection.attachmentType,
     referencesBlob: async (hash) => projection.referencesBlob(hash),
     ledger: async (query) => projection.ledgerEntries(query),
     hasRun: async (id) => projection.hasRun(id),

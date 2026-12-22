@@ -249,7 +249,7 @@ afterEach(async () => {
   for (const task of cleanup.splice(0).reverse()) await task();
 });
 
-async function world(options: { teams?: string[] } = {}) {
+async function world(options: { teams?: string[]; threads?: boolean } = {}) {
   let snapshot = team();
   let coordinatorSnapshot: DirectorySnapshot | undefined;
   const clock = fakeClock();
@@ -279,6 +279,7 @@ async function world(options: { teams?: string[] } = {}) {
   const errors: string[] = [];
   const app = createSlackApp({
     sources: ["slack_cmd", "slack_mention"],
+    ...(options.threads && { threads: { bot: "U100", bound: () => true } }),
     ...(options.teams ? { teams: options.teams } : {}),
     intake: intake.value,
     admissions: openPushAdmissionStore(join(dir, "push")),
@@ -528,6 +529,30 @@ describe("approval cards", () => {
     return { w, approval, value, ts: posted.value.ts };
   }
 
+  it("leaves the thread card to its publisher while refreshing the separate Inbox card", async () => {
+    const w = await world({ threads: true });
+    const a = openApproval("apr_1", "run_1", sam, "low", 1);
+    w.approvals.set("apr_1", a);
+    const vote = {
+      key: "vote",
+      run: "run_1",
+      approval: "apr_1",
+      actor: dev,
+      identity: slack(DEV),
+      bindsTo,
+    };
+    await Promise.all(
+      [true, false].map((thread) =>
+        w.app.refreshApproval({
+          ...vote,
+          card: { channel: CHANNEL, title: "Approval", ts: thread ? "1.001" : "1.002", thread },
+        }),
+      ),
+    );
+    expect(w.web.callsTo("chat.update").map((c) => (c.body as { ts: string }).ts)).toEqual([
+      "1.002",
+    ]);
+  });
   it("posts a low-tier card with an Approve button, and an eligible approver's tap decides it via slack", async () => {
     const { w, approval, value, ts } = await withApproval();
     const post = w.web.callsTo("chat.postMessage")[0]?.body as { blocks: unknown[]; text: string };

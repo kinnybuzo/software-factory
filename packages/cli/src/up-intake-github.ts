@@ -14,7 +14,7 @@ import {
   type WorkflowEngine,
 } from "@agentrail/workflow";
 
-const terminalRefusals = new Set([
+export const terminalRefusals = new Set([
   "not_eligible",
   "not_applicable",
   "stale_binding",

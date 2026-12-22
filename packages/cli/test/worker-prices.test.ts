@@ -20,3 +20,12 @@ it("scopes bare harness prices to one provider and one attempt", () => {
   expect(get("openai/unknown")).toBeUndefined();
   expect(table).not.toHaveProperty("same");
 });
+
+it("does not pass unrelated provider selectors or model aliases to the driver", () => {
+  const rate = { inputPerMTok: 1, outputPerMTok: 4 };
+  const rates = { "openai/same": rate, "openai/other": rate };
+  expect(attemptPrices({ model: "anthropic/same", harness: "claude-code" }, rates)).toEqual({});
+  expect(attemptPrices({ model: "openai/same", harness: "codex" }, rates)).toEqual({
+    priceTable: { same: rate },
+  });
+});

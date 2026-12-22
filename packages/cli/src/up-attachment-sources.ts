@@ -1,4 +1,5 @@
 import type { GitHubClient } from "@agentrail/github";
+import { slackWebApi } from "@agentrail/slack";
 
 import type { AttachmentOrigin } from "@agentrail/workflow";
 export type Upload = ({ slack: string } | { path: string; asset: string; name: string }) & {
@@ -53,13 +54,10 @@ const record = (x: unknown): RecordValue =>
 async function slackFile(c: Connections, id: string, signal: AbortSignal) {
   if (!c.slack || !/^F[A-Z0-9]{2,30}$/.test(id)) throw Error();
   const headers = { Authorization: `Bearer ${c.slack.botToken}` };
-  const info = await c.transport(new URL(`https://slack.com/api/files.info?file=${id}`), {
-    headers,
-    signal,
-    redirect: "error",
-  });
+  signal.throwIfAborted();
+  const info = await slackWebApi({ botToken: c.slack.botToken, fetch: c.transport }).fileInfo(id);
   if (!info.ok) throw Error();
-  const data = record(await info.json());
+  const data = info.value;
   const f = record(data.file);
   if (!data.ok || f.id !== id || f.is_external || typeof f.name !== "string") throw Error();
   const url = new URL(String(f.url_private_download ?? f.url_private));

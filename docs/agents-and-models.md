@@ -236,6 +236,10 @@ A run's `max_cost_usd` is enforced by the model proxy only when both conditions 
 
 A `max_cost_usd` set on a stage or agent does not become the proxy's run dollar cap; it applies to that attempt's worker request, capped by the run's remaining budget. Without a price table, runs keep only the token cap and `factory up` prints a startup warning.
 
+### Worker estimates
+
+On the coordinator `--prices` continues to configure the model proxy. An independently configured `factory worker --prices <file>` can also estimate cost when a harness reports tokens without a dollar amount. The worker selects one rate for the attempt's provider and model. Harness-reported cost takes precedence. The proxy checks its own reservations. The run budget uses stage usage once and does not add the proxy reservation to it. A stage's numeric cost alone cannot distinguish a provider charge from an estimate. Omit the worker flag if you need only reported charges.
+
 ### Unpriced models
 
 The proxy allows unpriced models and fails open for dollar enforcement on them:

@@ -10,6 +10,7 @@
  * | engine, scheduler, coordinator | @agentrail/workflow over the event store `factory up` already opened |
  * | approvals, budget, estimate | `approvalPolicies` (@agentrail/approvals), `budgetPolicy`, `costEstimator` (@agentrail/budgets) |
  * | agent stages | `createAgentStageExecutor` per attempt (up-executor.ts) over an egress lane (up-sandboxes.ts) |
+ * | `intake.conversations` | up-conversations.ts and the native Slack and GitHub publishers |
  * | model proxy | @agentrail/model-proxy on 127.0.0.1, one `sfrun_` token per run (up-model-proxy.ts) |
  * | git proxy | `factory-net git-proxy`, supervised (up-git-proxy.ts) |
  * | gate passes, blobs, check runs | `createGatePassRunner`, `directoryBlobStore`, `createAgentCheckPublisher` (@agentrail/verify) |
@@ -206,11 +207,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     join(input.stateDir, existsSync(join(input.stateDir, "replica.sqlite")) ? "blobs" : "evidence"),
   );
   let triageTitle: ((runId: string) => Promise<string | undefined>) | undefined;
-  if (
-    (env.FACTORY_SLACK_THREAD_TRIAGE === "1" ||
-      env.FACTORY_SLACK_THREAD_TRIAGE === "after_intent") &&
-    env.FACTORY_THREAD_WORKFLOW
-  ) {
+  if (config.threads.workflow && config.threads.triage && config.threads.triage !== "off") {
     triageTitle = source.useTriageTitles?.(async (hash) => {
       const blob = await blobs.get(hash);
       return blob ? slackTriageTitle(blob.content) : undefined;
@@ -512,15 +509,23 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     await stopProxies();
     return fail(error instanceof Error ? error.message : String(error));
   }
+  const threadInputs = threadFiles(input.stateDir);
   const attachments =
-    env.FACTORY_THREAD_WORKFLOW && env.FACTORY_THREAD_ATTACHMENTS === "1"
-      ? threadFiles(input.stateDir).resolver(
-          { github, transport, ...(integrations.slack ? { slack: integrations.slack } : {}) },
-          blobs,
-        )
+    config.threads.workflow && config.threads.attachments && config.threads.attachments !== "off"
+      ? threadInputs.resolver({
+          github,
+          transport,
+          ...(integrations.slack ? { slack: integrations.slack } : {}),
+        })
       : undefined;
   const requestOptions = {
-    ...(attachments ? { attachments } : {}),
+    ...(attachments
+      ? {
+          attachments,
+          attachmentStore: threadInputs.inputs,
+          hasAttachments: threadInputs.hasAttachments,
+        }
+      : {}),
     ...(contextPrompt ? { context: contextPrompt } : {}),
     ...(profiles ? { profiles } : {}),
   };
@@ -631,8 +636,14 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     deps: {
       gitProxy: gitProxy as GitProxy,
       gitCredential: soloCredential,
-      priceTable: modelProxy.prices,
-      blobs,
+      blobs: attachments
+        ? {
+            ...blobs,
+            async get(hash) {
+              return (await blobs.get(hash)) ?? threadInputs.inputs.get(hash);
+            },
+          }
+        : blobs,
       skills: rt.skills ?? createGitSkillFetcher(),
       botIdentity: bot.git,
       clock: now,

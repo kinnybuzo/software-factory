@@ -6,10 +6,11 @@ export type SlackProgress = {
   ts: string;
   reaction?: string;
   status?: string;
-  retryAt?: number;
-  failures?: number;
+  reactionRetry?: Retry;
+  statusRetry?: Retry;
 };
 
+type Retry = { failures: number; due?: number };
 function display(v: RunView) {
   if (TERMINAL.has(v.status))
     return {
@@ -23,9 +24,8 @@ function display(v: RunView) {
   let status = "is working on your request";
   if (current.kind === "gates") status = "is checking the change";
   else if (current.kind === "effect") status = "is applying the workflow step";
-  else if (stage === "plan") status = "is preparing a plan";
-  else if (stage === "implement") status = "is making the change";
-  else if (stage === "triage") status = "is looking into your request";
+  else if (stage && /^[\w.-]{1,64}$/.test(stage))
+    status = `is working on ${stage.replace(/[_.-]+/g, " ")}`;
   return { reaction: "eyes", status };
 }
 
@@ -39,23 +39,36 @@ export async function syncSlackProgress(
   warn: (s: string) => void,
 ) {
   const next = view ? display(view) : { reaction: "", status: "" };
-  if (
-    (state.retryAt ?? 0) > now ||
-    (state.status === next.status && state.reaction === next.reaction)
-  )
-    return;
-  let delay = 0;
-  const attempt = async (call: () => Promise<SlackApiResult<void>>) => {
+  let changed = false;
+  async function update(
+    key: "statusRetry" | "reactionRetry",
+    call: () => Promise<SlackApiResult<void>>,
+  ) {
+    const retry = state[key];
+    if (retry && (!retry.due || retry.due > now)) return false;
     const result = await call().catch(() => ({
       ok: false as const,
       error: "network",
       retryAfterMs: undefined,
     }));
-    if (result.ok) return true;
-    delay = Math.max(delay, result.retryAfterMs ?? 0, 2000 * 2 ** (state.failures ?? 0));
-    if (!state.failures) warn(`Slack progress unavailable: ${result.error}`);
+    changed = true;
+    if (result.ok) {
+      delete state[key];
+      return true;
+    }
+    const failures = (retry?.failures ?? 0) + 1;
+    if (failures === 1) warn(`Slack progress unavailable: ${result.error}`);
+    const stop =
+      failures >= 4 ||
+      ["missing_scope", "not_allowed_token_type", "method_not_supported_for_channel_type"].includes(
+        result.error,
+      );
+    state[key] = {
+      failures,
+      ...(!stop && { due: now + Math.max(result.retryAfterMs ?? 0, 1000 * 2 ** failures) }),
+    };
     return false;
-  };
+  }
   const ref = { channel: target.channel, ts: state.ts };
   const reaction = web.reaction,
     status = web.threadStatus;
@@ -63,26 +76,30 @@ export async function syncSlackProgress(
     (async () => {
       if (!reaction || state.reaction === next.reaction) return;
       const last = state.reaction;
-      if (last && !(await attempt(() => reaction(ref, last, false)))) return;
+      if (last && !(await update("reactionRetry", () => reaction(ref, last, false)))) return;
       state.reaction = "";
-      if (next.reaction && (await attempt(() => reaction(ref, next.reaction, true))))
+      if (
+        next.reaction &&
+        (await update("reactionRetry", () => reaction(ref, next.reaction, true)))
+      )
         state.reaction = next.reaction;
     })(),
     (async () => {
       if (!status || state.status === next.status) return;
       if (
         (!state.status && !next.status) ||
-        (await attempt(() => status(target.channel, target.root, next.status)))
+        (await update("statusRetry", () => status(target.channel, target.root, next.status)))
       )
         state.status = next.status;
     })(),
   ]);
-  if (delay) {
-    state.failures = (state.failures ?? 0) + 1;
-    state.retryAt = now + delay;
-  } else {
-    delete state.failures;
-    delete state.retryAt;
+  if (state.reaction === next.reaction && state.reactionRetry) {
+    delete state.reactionRetry;
+    changed = true;
   }
-  return true;
+  if (state.status === next.status && state.statusRetry) {
+    delete state.statusRetry;
+    changed = true;
+  }
+  return changed;
 }

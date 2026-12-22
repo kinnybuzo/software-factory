@@ -300,7 +300,7 @@ export function opencodeProtocol(options: OpenCodeProtocolOptions = {}): ExecPro
       const inlineConfig: Record<string, unknown> = {
         autoupdate: false,
         share: "disabled",
-        permission: opencodePermissionConfig(spec.permissions),
+        permission: opencodePermissionConfig(spec.permissions, spec.isolation?.inputDir),
       };
       if (spec.modelProxy) {
         const providerKey = openAiProxy ? "openai" : "anthropic";
@@ -467,6 +467,7 @@ function normalizeOpenCodeTool(name: string): string {
  */
 function opencodePermissionConfig(
   policy: PermissionPolicy,
+  inputDir?: string,
 ): Record<string, "allow" | "deny" | Record<string, "allow" | "deny">> {
   const config: Record<string, "allow" | "deny" | Record<string, "allow" | "deny">> = {
     "*": policy.mode === "allowlist" ? "deny" : "allow",
@@ -491,6 +492,10 @@ function opencodePermissionConfig(
 
   if (policy.mode === "allowlist") {
     for (const rule of policy.allowTools) applyRule(rule, "allow");
+    // Staged files are siblings of the checkout. Tool rules (including
+    // explicit denials below) still govern operations on this directory.
+    if (inputDir && !config.external_directory && !/[*?]/.test(inputDir))
+      config.external_directory = { "*": "deny", [`${inputDir}/**`]: "allow" };
   }
   for (const rule of policy.denyTools) applyRule(rule, "deny");
   return config;

@@ -28,6 +28,7 @@ export const CRON_TYPE = "schedule.cron";
 
 /** One configured source, as factory.yaml (or a workflow's `intake`, with its name) gives it. */
 export type WorkSourceConfig = {
+  conversations?: boolean;
   id?: string;
   type: string;
   filter?: Record<string, unknown>;

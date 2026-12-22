@@ -177,3 +177,46 @@ it("preserves file shares without captions and omits provider URLs from thread h
     value: [{ ts: "1", text: "", user: "U001", bot: false, files: ["F000"] }],
   });
 });
+
+it("pins files to the target owner and expires only the private input cache", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sf-inputs-"));
+  try {
+    const f = threadFiles(dir);
+    const work = {
+      dedupeKey: "question",
+      source: { type: "slack.app_mention", deliveryId: "mention" },
+      repo: "example/repo",
+      requester: { kind: "user" as const, id: "helper" },
+      title: "Reply",
+    };
+    const from = { ...work, id: workItemIdFor("question"), createdAt: "", domain: "software" };
+    const target = { ...from, id: "other", requester: { kind: "user" as const, id: "owner" } };
+    let downloads = 0;
+    const resolve = f.resolver({
+      slack,
+      github,
+      transport: async (u) => {
+        if (u.hostname === "slack.com") return info(url);
+        downloads++;
+        return new Response("abc");
+      },
+    });
+    f.bind(work, [{ slack: "F000" }]);
+    const signal = new AbortController().signal;
+    const files = await resolve(from, signal);
+    const first = files?.[0];
+    if (!first || !("hash" in first)) throw Error("missing hash");
+    f.inherit(from, "clarification", target);
+    expect(await resolve(target, signal)).toEqual(files);
+    expect(await resolve({ ...target, requester: from.requester }, signal)).toBeUndefined();
+    expect(downloads).toBe(1);
+    const shared = memoryBlobStore();
+    await shared.put("abc", "text/plain");
+    f.prune(Date.now() + 8 * 86400000);
+    expect(await f.inputs.get(first.hash)).toBeNull();
+    expect(await shared.get(first.hash)).toBeTruthy();
+    expect(await resolve(target, signal)).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

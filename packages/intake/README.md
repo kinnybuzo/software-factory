@@ -72,3 +72,7 @@ Pass the directory's `mode`, `resolve`, `user` and `roles` to intake. Team mode 
 Use `processDelivery` for webhooks and `processPolledGitHubComment` as the receiver for `createGitHubCommentPoller`. Give the poller the same prefix and mention configuration, the source ID and maximum age, and a private cursor path per repository and source. It walks GitHub's repository conversation comments in creation order and saves page ETags and the next page after successful processing. The REST API exposes the current comment revision. Polling records comments already edited when first fetched as `comment_edited`.
 
 For run actions, supply the two `GitHubCommentCoordinator` callbacks alongside `recordIntake` and `submitWorkItem`. Intake persists the selected run ID, actor, identity proof, action and delivery ID before dispatch or acknowledgement. Pass that delivery ID as the coordinator's idempotency key and re-check the identity and run permissions in the action transaction. Startup replay uses the same persisted target. Poll and webhook deliveries for the same source share admission by GitHub comment ID.
+
+## Optional thread conversations
+
+The GitHub webhook and comment poller share parsing and durable admission. The thread handler enriches the admitted turn asynchronously. Native commands remain available. See the [configuration and migration guide](../../examples/thread-conversations/README.md).

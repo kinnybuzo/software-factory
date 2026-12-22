@@ -170,7 +170,10 @@ export async function comment(context: Context) {
   const text = request.params.body;
   if (!positiveInt(target) || typeof text !== "string" || !text.trim())
     return fail("invalid_params", "A comment requires an issue or PR number and a body");
-  const endpoint = `${path}/issues/${target}/comments`;
+  const root = request.params.reviewCommentId;
+  if (root !== undefined && (update || !positiveInt(root)))
+    return fail("invalid_params", "A review reply requires a positive root comment id");
+  const endpoint = `${path}/${root ? "pulls" : "issues"}/${target}/comments`;
   const prior = await client.pages(
     `${endpoint}?per_page=100`,
     (value) => array(value).map(object),
@@ -181,7 +184,10 @@ export async function comment(context: Context) {
     const comment = object(value);
     return { id: number(comment.id), number: target, url: link(comment.html_url) };
   };
-  const existing = prior.value.find((item) => hasMarker(item, { ...context, marker }, "start"));
+  const existing = prior.value.find(
+    (item) =>
+      (!root || item.in_reply_to_id === root) && hasMarker(item, { ...context, marker }, "start"),
+  );
   const body = [
     marker,
     ...(update ? [`<!-- factory:revision ${revision} -->`] : []),
@@ -204,7 +210,7 @@ export async function comment(context: Context) {
     );
   }
   return asEffect(
-    await client.request(endpoint, decode, {
+    await client.request(root ? `${endpoint}/${root}/replies` : endpoint, decode, {
       method: "POST",
       body: { body },
       signal,

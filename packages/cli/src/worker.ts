@@ -598,6 +598,7 @@ export async function startWorker(
     executor,
     hello: {
       protocol: 1,
+      attachments: true,
       version: VERSION,
       pools: args.pools,
       providers,

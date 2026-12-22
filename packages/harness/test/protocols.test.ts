@@ -275,3 +275,34 @@ describe("capability matrix", () => {
     expect(table).toContain("| tools.supportsMcp | true | true | true | false |");
   });
 });
+
+it("exposes the staged input directory without expanding the read-only tool list", async () => {
+  const loaded = await loadAgent(
+    new URL("../../../examples/thread-conversations/.factory/", import.meta.url).pathname,
+    "respond",
+  );
+  if (!loaded.ok) throw Error(loaded.error.message);
+  const permissions = permissionPolicy(loaded.value.meta, "read_only");
+  expect(permissions.allowTools).toEqual([
+    "Read",
+    "Glob",
+    "Grep",
+    "Write(./.factory-out/**)",
+    "Edit(./.factory-out/**)",
+    "mcp__factory__ask",
+  ]);
+  const inputDir = "/workspace/inputs";
+  const spec = { ...base, permissions, isolation: { ...base.isolation, inputDir } };
+  const command = { spec, prompt: "Inspect the attached file" };
+  expect(claudeCodeProtocol().invocation(command).args.join(" ")).toContain(
+    "--add-dir /workspace/inputs",
+  );
+  const config = JSON.parse(
+    opencodeProtocol().invocation(command).env.OPENCODE_CONFIG_CONTENT ?? "{}",
+  );
+  expect(config.permission.external_directory).toEqual({
+    "*": "deny",
+    "/workspace/inputs/**": "allow",
+  });
+  expect(codexProtocol().invocation(command).args).toContain("workspace-write");
+});

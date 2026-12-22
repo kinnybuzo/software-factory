@@ -46,3 +46,5 @@ names such as `triage` and `plan`. An artifact that an expression reads declares
 A file's name is its `metadata.name` (`gates/protected_paths.yaml`).
 
 Every hash, digest and commit id in these files is made up.
+
+[Thread conversations](thread-conversations/README.md) is a standalone team example with two agent definitions and one workflow. Copy its three files together into an existing working factory.

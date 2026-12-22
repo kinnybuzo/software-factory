@@ -15,6 +15,7 @@ import {
   type PushIntakeOptions,
   reader,
   repository,
+  type WorkSourceConfig,
 } from "@agentrail/intake";
 import {
   createLinearEffectors,
@@ -100,10 +101,17 @@ export function wireIntake(options: IntakeOptions) {
   if (commentSources.length && !github)
     throw Error("GitHub comment sources need a GitHub connection");
   const commentOptions = github?.botLogin ? { botLogin: github.botLogin } : {};
+  const enabled = (s: WorkSourceConfig) =>
+    (s.conversations ?? options.conversations) === true &&
+    (typeof s.filter?.repo === "string" || Array.isArray(s.filter?.labels));
   const adapters: Record<string, PushAdapter> = Object.create(null);
   if (linear) adapters[linear.sourceId] = createLinearSessionAdapter(linear);
   for (const source of commentSources)
-    if (source.id) adapters[source.id] = createGitHubCommentAdapter(commentOptions);
+    if (source.id)
+      adapters[source.id] = createGitHubCommentAdapter({
+        ...commentOptions,
+        conversations: enabled(source),
+      });
   for (const source of sources) {
     if (linearSessionTypes.has(source.type) && (!linear || source.id !== linear.sourceId))
       throw Error("Linear session sources need a configured app installation");
@@ -281,9 +289,7 @@ export function wireIntake(options: IntakeOptions) {
           const repos = typeof filterRepo === "string" ? [filterRepo] : github.repos;
           // Explicit repo scoping is sufficient for opt-in threads. Keep label filters
           // in the normal admission path and unscoped installations command-only.
-          const conversations =
-            options.conversations === true &&
-            (typeof filterRepo === "string" || Array.isArray(source.filter?.labels));
+          const conversations = enabled(source);
           return [...new Set(repos.map(repository))].flatMap((repo) =>
             (conversations ? [false, true] : [false]).map((inline) => {
               const poller = createGitHubCommentPoller({

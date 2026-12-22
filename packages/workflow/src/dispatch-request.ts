@@ -16,6 +16,7 @@ import type {
   AgentStageOutcome,
   AgentStageRequest,
   AttemptContext,
+  BlobStore,
   GitChange,
   ProducedArtifact,
   ProfileResolution,
@@ -54,6 +55,8 @@ export type AttemptContextProvider = (
 export type AttemptRequestOptions = {
   profiles?: AttemptProfileResolution;
   context?: AttemptContextProvider | undefined;
+  hasAttachments?: (item: RunView["workItem"]) => boolean;
+  attachmentStore?: Pick<BlobStore, "get">;
   attachments?: (
     item: RunView["workItem"],
     signal: AbortSignal,

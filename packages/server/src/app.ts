@@ -1088,7 +1088,10 @@ export function createApp(options: AppOptions) {
       );
       res.headers.set("content-security-policy", "sandbox");
       if (res.ok)
-        res.headers.set("content-type", blobMediaType(res.headers.get("content-type") ?? ""));
+        res.headers.set(
+          "content-type",
+          blobMediaType(res.headers.get("content-type") ?? "", source.attachmentType?.(hash)),
+        );
       if (head) res.headers.set(HEAD_HEADER, head);
       return res;
     };
@@ -1125,7 +1128,7 @@ export function createApp(options: AppOptions) {
     const after = await refusal();
     if (after) return after;
     const headers = new Headers({
-      "content-type": blobMediaType(blob.mediaType),
+      "content-type": blobMediaType(blob.mediaType, source.attachmentType?.(hash)),
       "content-security-policy": "sandbox",
     });
     if (head) headers.set(HEAD_HEADER, head);
@@ -1441,8 +1444,12 @@ export function isTimestamp(value: string): boolean {
 const BLOB_MEDIA_TYPE =
   /^(?:text\/(?:plain|markdown)|application\/json)(?: *; *charset=(?:utf-8|us-ascii))?$/i;
 
-function blobMediaType(mediaType: string): string {
-  if (["video/mp4", "video/webm", "image/png", "image/jpeg"].includes(mediaType)) return mediaType;
+function blobMediaType(mediaType: string, type?: string): string {
+  if (
+    type === `attachment/${mediaType.split("/")[1]}` &&
+    ["video/mp4", "video/webm", "image/png", "image/jpeg"].includes(mediaType)
+  )
+    return mediaType;
   return BLOB_MEDIA_TYPE.test(mediaType) ? mediaType : "text/plain; charset=utf-8";
 }
 

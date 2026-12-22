@@ -7,6 +7,7 @@
  *
  * | Configured by | Wires | Secrets |
  * |---|---|---|
+ * | `intake.conversations` and opted-in sources | thread workflow, actions, uploads and results | existing provider credentials |
  * | `integrations.slack` (`team`) | the Slack app (up-people.ts) | `slack.app_token`, `slack.bot_token` |
  * | a `sentry.*`, `pagerduty.*` or `linear.*` intake source with an id | push intake (up-intake.ts): the webhook listener (`--hooks-port`), the relay | `intake.<source>.signing_secret` (one per line, for rotation) |
  * | `github.issue_comment` with an id | GitHub polling and signed webhooks | optional `intake.<source>.signing_secret` for webhooks |

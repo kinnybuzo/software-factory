@@ -91,6 +91,10 @@
       ],
       "required": ["type", "workflow"],
       "properties": {
+        "conversations": {
+          "type": "boolean",
+          "description": "Route this Slack mention or GitHub comment source through the configured thread workflow."
+        },
         "workflow": {
           "$ref": "common.schema.json#/$defs/WorkflowRef"
         }
@@ -436,6 +440,20 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "conversations": {
+              "description": "Thread handling for sources explicitly marked conversations: true.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["workflow"],
+              "properties": {
+                "workflow": { "$ref": "common.schema.json#/$defs/Name" },
+                "actions": { "type": "boolean" },
+                "attachments": { "enum": ["off", "current", "thread"] },
+                "results": { "enum": ["off", "answers", "previews"] },
+                "approval_cards": { "type": "boolean" },
+                "triage": { "enum": ["off", "source", "after_intent"] }
+              }
+            },
             "sources": {
               "type": "array",
               "items": {

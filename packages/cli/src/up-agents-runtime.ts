@@ -368,16 +368,29 @@ export async function startAgentsRuntime(
       "Slack: its cards and the link page point at this machine's loopback web app; pass --web-port so teammates can open them over the tailnet",
     );
   const channelCoordinator = routed(coordinator, engine, gate);
-  const botUser = env.FACTORY_SLACK_BOT_USER_ID;
-  const threadWorkflow = env.FACTORY_THREAD_WORKFLOW;
+  const { threads, botUser, optedIn } = config;
+  const threadWorkflow = threads.workflow;
+  if (threads.attachments && threads.attachments !== "off" && config.web !== "https://github.com")
+    warn("GitHub attachments require github.com. Enterprise image origins are not configured.");
   const chats = threadWorkflow
     ? conversations({
-        ...(env.FACTORY_THREAD_RESULTS === "1" ? { resultsUrl: webBaseUrl } : {}),
-        ...(env.FACTORY_THREAD_ATTACHMENTS === "1" ? { uploads: threadFiles(input.stateDir) } : {}),
+        ...(threads.results && threads.results !== "off" ? { resultsUrl: webBaseUrl } : {}),
+        previews: threads.results === "previews",
+        threadCards: threads.approval_cards ?? true,
+        earlierUploads: threads.attachments === "thread",
+        enabled: (id) => optedIn.has(id),
+        recordIntake: channelCoordinator.recordIntake,
+        comment,
+        audit: source,
+        githubUploads: config.web === "https://github.com",
+        sync: () => source.sync(),
+        ...(threads.attachments && threads.attachments !== "off"
+          ? { uploads: threadFiles(input.stateDir) }
+          : {}),
         stateDir: input.stateDir,
         now,
         workflow: threadWorkflow,
-        ...(plan && env.FACTORY_THREAD_ACTIONS === "1"
+        ...(plan && threads.actions
           ? {
               actions: {
                 directory,
@@ -402,7 +415,22 @@ export async function startAgentsRuntime(
         github: config.github,
         login: bot.login,
         runs: engine,
-        blobs,
+        blobs: {
+          async get(hash) {
+            async function visible() {
+              if (
+                !(await source.referencesBlob(hash)) ||
+                ((await source.restrictedBlob?.(hash)) ?? true)
+              )
+                return false;
+              const state = await source.blobAvailability?.(hash, false);
+              return !state || state.state === "live";
+            }
+            if (!(await visible())) return null;
+            const blob = await blobs.get(hash);
+            return (await visible()) ? blob : null;
+          },
+        },
         ...(integrations.slack && botUser
           ? {
               slack: {
@@ -410,14 +438,14 @@ export async function startAgentsRuntime(
                 webBaseUrl,
                 approvals: approvalLookup(source),
                 subject: async (run) => (await source.getRun(run))?.run.workItem.title,
-                triage: env.FACTORY_SLACK_THREAD_TRIAGE === "1",
+                triage: threads.triage === "source",
                 team: integrations.slack.team,
                 web: slackWebApi({ ...integrations.slack, fetch: transport }),
               },
             }
           : {}),
-        restricted: async (id) => {
-          await source.sync();
+        restricted: async (id, synced) => {
+          if (!synced) await source.sync();
           return source.restrictedRun ? await source.restrictedRun(id) : true;
         },
         warn,
@@ -695,6 +723,9 @@ export async function startAgentsRuntime(
       if (intake || reviews || pushIntake)
         loops.push(every(rt.intervalMs ?? 30_000, pollAll, warn));
       loops.push(every(rt.pollMs ?? 1000, watchRuns, warn));
+      const pruneInputs = async () => threadFiles(input.stateDir).prune(now());
+      await pruneInputs().catch(() => warn("Thread input cleanup deferred"));
+      loops.push(every(86400_000, pruneInputs, warn));
       if (chats) {
         for (const kind of ["github", "slack"] as const)
           loops.push(every(2000, () => chats.pollProvider(kind), warn));

@@ -14,12 +14,31 @@ it("serves a data-free cross-site landing page and keeps all downloads behind te
   );
   if (fact?.type !== "artifact.recorded" || fact.typeVersion !== 1)
     throw Error("missing demo artifact");
+  const { git: _git, ...manifest } = fact.payload.manifest;
   source.append(
-    toEvents([{ ...fact, payload: { manifest: { ...fact.payload.manifest, hash } } }], "video"),
+    toEvents(
+      [{ ...fact, payload: { manifest: { ...manifest, hash, type: "attachment/mp4" } } }],
+      "video",
+    ),
+  );
+  const other = new TextEncoder().encode("ordinary");
+  const normalHash = hashBytes(other);
+  source.append(
+    toEvents(
+      [
+        {
+          ...fact,
+          payload: { manifest: { ...manifest, hash: normalHash, type: "text/markdown" } },
+        },
+      ],
+      "ordinary",
+    ),
   );
   const h = await teamApp({
     source,
-    blobs: { get: async () => ({ content: bytes, mediaType: "video/mp4" }) },
+    blobs: {
+      get: async (key) => ({ content: key === normalHash ? other : bytes, mediaType: "video/mp4" }),
+    },
   });
   const path = API_ROUTES.blob.replace(":hash", hash);
   try {
@@ -34,6 +53,8 @@ it("serves a data-free cross-site landing page and keeps all downloads behind te
     expect(download.headers.get("content-type")).toBe("video/mp4");
     expect(download.headers.get("content-security-policy")).toBe("sandbox");
     expect(await download.text()).toBe("private fixture");
+    const ordinary = API_ROUTES.blob.replace(":hash", normalHash);
+    expect((await h.peer(ordinary)).headers.get("content-type")).toBe("text/plain; charset=utf-8");
   } finally {
     h.close();
   }

@@ -24,7 +24,7 @@ export type ThreadActions = {
   collectReviews?: (runId: string) => Promise<number>;
 };
 type Services = ThreadActions & {
-  uploads?: ThreadFiles;
+  uploads?: Pick<ThreadFiles, "bind" | "inherit">;
   github: GitHubClient;
   login: string;
   runs: Pick<WorkflowEngine, "view">;
@@ -57,7 +57,7 @@ export async function readIntent(
   v: RunView,
   blobs: Pick<BlobStore, "get">,
 ): Promise<Intent | undefined> {
-  const a = v.artifacts.intent;
+  const a = Object.values(v.artifacts).find((a) => a.type === "meta/thread_action");
   if (a?.type !== "meta/thread_action" || a.sensitivity === "restricted" || a.sizeBytes > 65536)
     return;
   const data = await blobs.get(a.hash);
@@ -86,6 +86,22 @@ const changed = "The linked run or PR has changed. Please check its current stat
 const denied = "I couldn't verify permission for this operation. No action was dispatched.";
 export function threadActions(o: Services) {
   const pulls = threadPulls(o.github, o.login);
+  async function changeDraft(v: RunView, ...args: Parameters<typeof pulls.setState>) {
+    const effect = pulls.setState(...args);
+    const result = await effect.apply(
+      {
+        runId: v.runId,
+        stage: { id: "thread", attempt: 1 },
+        effect: effect.name,
+        idempotencyKey: `${v.runId}:thread:1:${effect.name}`,
+        workItem: v.workItem,
+        params: {},
+      },
+      AbortSignal.timeout(25000),
+    );
+    if (!result.ok && result.retryable) throw Error(result.error.code);
+    return result.ok;
+  }
   // Coordinator actions authorize their own actor. Submissions and direct forge writes
   // also need a fresh directory check because they happen outside that transaction.
   async function allowed(
@@ -121,7 +137,7 @@ export function threadActions(o: Services) {
     const v = await o.runs.view(route.target.id);
     if (
       !v ||
-      v.workItem.repo !== repo ||
+      v.workItem.repo?.toLowerCase() !== repo.toLowerCase() ||
       (pinned && v.lastEventId !== route.target.version) ||
       (await o.restricted(v.runId))
     )
@@ -135,6 +151,12 @@ export function threadActions(o: Services) {
 
   // The classifier can select only an operation. All arguments, targets, credentials and
   // deduplication keys come from the authenticated intake record and original run.
+  // Leave transient deliveries pending. The coordinator deduplicates the original key.
+  function refused(error: { code: string }): Receipt {
+    if (["unavailable", "act_failed", "submit_failed"].includes(error.code))
+      throw Error("Coordinator unavailable");
+    return stopped(`AgentRail declined the request (${error.code}).`);
+  }
   async function execute(v: RunView, route: Route | undefined, intent: Intent): Promise<Receipt> {
     const { action, pull } = intent;
     const { repo, requester: who, body, title, labels } = v.workItem;
@@ -146,11 +168,13 @@ export function threadActions(o: Services) {
     const target = await current(route, repo, pinnedVersion);
     if ((route.target && !target) || pull !== (target ? (pullNumberOf(target) ?? 0) : 0))
       return stopped(changed);
+    if (!target && action !== "change")
+      return stopped("Which run do you mean? Please reply on its thread or pull request.");
     if (!(await allowed(route, who, repo, action, target))) return stopped(denied);
     const key = `thread:${v.runId}`;
     if (action === "clarify") {
       if (target?.current.kind !== "question" || !route.request) return stopped(changed);
-      o.uploads?.inherit(v.workItem, key, target.workItem.id);
+      o.uploads?.inherit(v.workItem, key, target.workItem);
       const reply = await o.sender.act(
         target.runId,
         { kind: "answer", questionId: target.current.questionId, text: route.request },
@@ -158,7 +182,7 @@ export function threadActions(o: Services) {
         key,
         via(route),
       );
-      if (!reply.ok) return stopped(reply.error.message);
+      if (!reply.ok && reply.error.code !== "duplicate") return refused(reply.error);
       return { message: "I passed your answer to the waiting run." };
     }
     if (action === "merge") {
@@ -180,7 +204,11 @@ export function threadActions(o: Services) {
       const request = body ?? title;
       if (!replay) o.uploads?.inherit(v.workItem, key);
       const submitted = await o.sender.submitWorkItem({
-        source: { ...v.workItem.source, deliveryId: key },
+        source: {
+          ...v.workItem.source,
+          ...(v.workItem.source.type === "github.thread_reply" && { type: "github.issue_comment" }),
+          deliveryId: key,
+        },
         title: replay && target ? target.workItem.title : title,
         body: replay
           ? `Replacement source: PR #${replay.number}, base ${replay.baseSha}, head ${replay.headSha}\n\n${request}`
@@ -191,8 +219,7 @@ export function threadActions(o: Services) {
         workflow: route.workflow,
         dedupeKey: key,
       });
-      if (!submitted.ok)
-        return stopped(`The workflow declined the request (${submitted.error.code}).`);
+      if (!submitted.ok) return refused(submitted.error);
       return {
         message: replay
           ? `I started a replacement. #${pull} stays open until the same change reaches review.`
@@ -208,7 +235,8 @@ export function threadActions(o: Services) {
         return stopped(
           "Which factory draft should I update? Ask on its PR or in the thread that opened it.",
         );
-      const ok = await pulls.setState(
+      const ok = await changeDraft(
+        v,
         pinned,
         action === "close" ? "closed" : "open",
         async () =>
@@ -227,8 +255,7 @@ export function threadActions(o: Services) {
           }
         : { kind: action };
     const r = await o.sender.act(target.runId, request, who, key, via(route));
-    if (!r.ok)
-      return stopped(`AgentRail declined the action (${r.error.code}). ${r.error.message}`);
+    if (!r.ok && r.error.code !== "duplicate") return refused(r.error);
     return {
       message: {
         retry: "The retry was accepted.",
@@ -258,7 +285,7 @@ export function threadActions(o: Services) {
       return stopped(
         "I couldn't verify an exact replacement ready for review. I left the original PR untouched.",
       );
-    const closed = await pulls.setState(before, "closed", async () => {
+    const closed = await changeDraft(next, before, "closed", async () => {
       const live = await o.runs.view(next.runId);
       return (
         live?.lastEventId === next.lastEventId &&

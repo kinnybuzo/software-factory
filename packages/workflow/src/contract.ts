@@ -1054,6 +1054,8 @@ export type LeaseId = `${string}:${string}:${number}:g${number}e${number}`;
 
 /** What a worker says about itself when it connects. */
 export type WorkerHello = {
+  /** This worker stages the lease's pinned thread inputs before starting its harness. */
+  attachments?: true;
   commandControl?: true;
   reviewPreview?: true;
   epochSeen?: number;

@@ -129,3 +129,7 @@ Two things about the tests of what an attempt pushes:
 
 - The sign-off tests run the real `scripts/ci/dco-check.sh` against the pushed history, so the executor's rule and CI's can't drift apart unnoticed.
 - The test with a setup file whose name is not UTF-8 needs a filesystem that takes such a name. Linux's do; macOS's APFS refuses it, and there the test is skipped with that reason. The unit tests cover the same bytes everywhere through `git check-ignore`, which needs no file.
+
+### Thread inputs and outputs
+
+The executor verifies pinned bytes before writing the numbered files in the sibling `inputs` directory. A missing or inaccessible upload is surfaced to the agent. The Claude Code driver adds that directory, OpenCode scopes its external-directory rule, and Codex retains its sandbox policy. File inspection still depends on the runner and model. Only recognized supplementary files may be omitted. See [ADR-0032](../../docs/decisions/0032-thread-conversations.md).

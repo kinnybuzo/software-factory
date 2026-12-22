@@ -67,6 +67,9 @@ export interface CoreSourceOptions {
 const passThrough: Domain<Body, Record<string, never>> = {
   projections: {},
   decide: (command) => [command.body],
+  // Conversation effects are reconciled by the connector. Their outcomes
+  // use the catalog schema rather than core's internal completion envelope.
+  ownsOutcomes: (stream) => stream === "thread-actions",
   accepts: (event) => validate("Event", event).ok,
 };
 

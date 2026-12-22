@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
+import { invalidOutputs } from "../src/decide/artifacts.ts";
 import { memoryBlobStore, scriptedExecutor } from "../src/index.ts";
 import { setup } from "./fixture.ts";
 
@@ -156,3 +157,19 @@ for (const capture of [false, true]) {
     },
   );
 }
+
+it("requires the ordinary output even alongside optional attachments", () => {
+  const decision = {
+    config: {
+      definition: {
+        spec: {
+          artifacts: { answer: { type: "text/markdown" }, proof: { type: "attachment/png" } },
+        },
+      },
+    },
+  } as unknown as Parameters<typeof invalidOutputs>[0];
+  const stage = { outputs: ["proof", "answer"] } as Parameters<typeof invalidOutputs>[1];
+  expect(invalidOutputs(decision, stage, [], undefined, "ref")).toBe(
+    "the stage must submit answer",
+  );
+});

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ApprovalInboxItem } from "@agentrail/contracts";
+import { createEffectors } from "@agentrail/effectors";
 import { createGitHubClient } from "@agentrail/github";
 import type { GitHubCommentObservation, IntakeObservation } from "@agentrail/intake";
 import { parseGitHubCommentCommand } from "@agentrail/intake";
@@ -190,6 +191,12 @@ function fixture(options?: {
   const make = (github = {} as Parameters<typeof conversations>[0]["github"]) =>
     conversations({
       stateDir,
+      comment: createEffectors({
+        client: github,
+        owner: "example",
+        botLogin: "example[bot]",
+        runBaseUrl: dashboard,
+      }).find((e) => e.name === "github.comment")!,
       ...(options?.uploads ? { uploads: options.uploads } : {}),
       now: options?.now ?? (() => 1700000400000),
       workflow: "conversation.reply",
@@ -298,10 +305,11 @@ it("persists a scoped binding, deduplicates delivery and recovers an unsent repl
       w = f.work("mentions:evt");
     const turn = await handler.prepare(f.event, w);
     if (!turn) throw Error("turn");
-    expect(w.body).toContain("Early fact");
-    expect(w.body).not.toContain("Future");
+    expect(w.body).not.toContain("Early fact");
     expect(w.workflow).toBe("conversation.reply");
     await handler.apply(turn, w);
+    expect(f.current().workItem.body).toContain("Early fact");
+    expect(f.current().workItem.body).not.toContain("Future");
     const restarted = f.make();
     await restarted.handler(f.sender).apply(turn, w);
     expect(restarted.slack?.bound("T01", "C102", root)).toBe(true);
@@ -340,6 +348,10 @@ it("answers a pending question once on its original run without posting restrict
         askedAt: "2023-11-14T22:13:20Z",
       },
     });
+    const question = f.work("mentions:side");
+    const side = await handler.prepare({ ...f.event, title: "<@U100> Why?" }, question);
+    expect(side && side.mode).toBe("ask");
+    expect(question.workflow).toBe("conversation.reply");
     const reply = f.work("mentions:answer");
     const a = await handler.prepare(
       {
@@ -370,7 +382,6 @@ it("publishes inline under the original review root and excludes other review co
     uploads: {
       bind: (_work, sources) => origins.push(...sources.map((s) => s.origin ?? "none")),
       inherit: () => {},
-      resolver: () => async () => undefined,
     },
   });
   try {
@@ -383,7 +394,10 @@ it("publishes inline under the original review root and excludes other review co
         calls.push(`${init.method ?? "GET"} ${url.pathname}`);
         if (init.method === "POST") {
           posted = JSON.parse(String(init.body)).body;
-          return Response.json({ id: 98 });
+          return Response.json({
+            id: 98,
+            html_url: "https://github.com/example/test/issues/1#comment-98",
+          });
         }
         if (url.pathname.endsWith("issues/1"))
           return Response.json({
@@ -425,14 +439,16 @@ it("publishes inline under the original review root and excludes other review co
     };
     const w = f.work(event.deliveryId);
     w.source.type = event.type;
-    w.body = "Why?";
+    w.body = event.command.kind === "reply" ? event.command.text : "Why?";
     const turn = await h.prepare(event, w);
     if (!turn) throw Error("turn");
-    expect(origins).toEqual(["current message", "issue or PR description", "earlier reply"]);
-    expect(w.body).toContain("Relevant line");
-    expect(w.body).toContain("+ return count");
-    expect(w.body).not.toContain("Other discussion");
+    expect(origins).toEqual([]);
     await h.apply(turn, w);
+    expect(origins).toEqual(["current message", "earlier reply", "issue or PR description"]);
+    const body = f.current().workItem.body;
+    expect(body).toContain("Relevant line");
+    expect(body).toContain("+ return count");
+    expect(body).not.toContain("Other discussion");
     await c.poll();
     await c.poll();
     expect(posted).toContain("`amount < 0` or `amount >= 50`");
@@ -475,7 +491,12 @@ it("reconciles a lost GitHub acknowledgement beyond page one without blocking Sl
           );
         return Response.json([
           { id: 102, user: { login: "alex" }, body: "New context" },
-          ...sent.map((body) => ({ id: 105, user: { login: "example[bot]" }, body })),
+          ...sent.map((body) => ({
+            id: 105,
+            html_url: "https://github.com/example/test/issues/1#comment-105",
+            user: { login: "example[bot]" },
+            body,
+          })),
         ]);
       },
     });
@@ -497,8 +518,8 @@ it("reconciles a lost GitHub acknowledgement beyond page one without blocking Sl
     w.body = "Why?";
     const turn = await h.prepare(event, w);
     if (!turn) throw Error("turn");
-    expect(w.body).toContain("New context");
     await h.apply(turn, w);
+    expect(f.current().workItem.body).toContain("New context");
     const publish = c.pollProvider("github");
     const duplicate = c.pollProvider("github");
     await writing.promise;
@@ -513,6 +534,15 @@ it("reconciles a lost GitHub acknowledgement beyond page one without blocking Sl
     expect(warnings).toHaveLength(1);
     now += 5000;
     await f.make(github).poll();
+    expect(
+      JSON.parse(readFileSync(join(f.stateDir, "conversations.json"), "utf8"))["comments:104"]
+        .pending,
+    ).toBeTruthy();
+    now += 120000;
+    await f.make(github).poll();
+    expect(
+      JSON.parse(readFileSync(join(f.stateDir, "conversations.json"), "utf8"))["comments:104"].done,
+    ).toBe(true);
     expect(sent).toHaveLength(1);
   } finally {
     f.close();
@@ -537,9 +567,12 @@ it("leaves prose to the configured read-only triage stage, including untagged fo
       if (!t) throw Error("missing");
       expect(t.messageTs).toBe(msg.ts);
       expect(w.workflow).toBe("dev.issue-to-pr");
-      expect(w.body).toContain("Early fact");
+      expect(w.body).not.toContain("Early fact");
       expect(w.body).toContain(title.replace("<@U100> ", ""));
-      if (!i) await h.apply(t, w);
+      if (!i) {
+        await h.apply(t, w);
+        expect(f.current().workItem.body).toContain("Early fact");
+      }
     }
     const v = f.current();
     Object.assign(v, { status: "running", current: { kind: "agent", stage: { id: "implement" } } });
@@ -641,7 +674,7 @@ it("tracks the exact message across restart, updates the root status and clears 
     await c.handler(s).apply(t, w);
     await c.poll();
     expect(calls).toContain(`${msg.ts} +eyes`);
-    expect(calls).toContain(`${root} is looking into your request`);
+    expect(calls).toContain(`${root} is working on triage`);
     const restarted = f.make();
     await restarted.poll();
     expect(calls).toHaveLength(2);
@@ -878,7 +911,7 @@ describe("native approval cards in the originating thread", () => {
       now: (() => {
         let tick = 1700000400000;
         return () => {
-          tick += 5000;
+          tick += 125000;
           return tick;
         };
       })(),
@@ -979,7 +1012,11 @@ for (const channel of ["slack", "github", "inline"] as const) {
         baseUrl: "https://api.github.example",
         tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-actor" }) },
         fetch: async (url, init) => {
-          if (init.method === "POST") return Response.json({ id: 71 });
+          if (init.method === "POST")
+            return Response.json({
+              id: 71,
+              html_url: "https://github.com/example/test/issues/1#comment-71",
+            });
           if (url.pathname.endsWith("issues/7"))
             return Response.json({ number: 7, title: "Paper", pull_request: {} });
           if (url.pathname.endsWith("pulls/7"))
@@ -1062,11 +1099,12 @@ for (const channel of ["slack", "github", "inline"] as const) {
       const turn = await handler.prepare(follow, work);
       if (!turn) throw Error("no follow-up");
       expect(work.body).toContain("factory opened PR #7");
-      expect(work.body).toContain("2 changed files");
+
       expect(work.body).toContain("reason policy_denied");
       expect(turn.followUp?.target).toEqual({ id: "r_original", version: "b2" });
       await handler.apply(turn, work);
       const view = f.current();
+      expect(view.workItem.body).toContain("2 changed files");
       view.artifacts = {
         intent: { type: "meta/thread_action", hash: "sha256:abc", sizeBytes: 75 },
       } as unknown as RunView["artifacts"];
@@ -1087,7 +1125,6 @@ it("binds current and earlier Slack uploads in the same thread, excluding bots a
         for (const r of refs) if ("slack" in r) files.push(r.slack);
       },
       inherit: () => {},
-      resolver: () => async () => undefined,
     },
     feedback: {
       thread: async () => ({
@@ -1109,6 +1146,8 @@ it("binds current and earlier Slack uploads in the same thread, excluding bots a
         f.work("attachments"),
       );
     expect(t).toBeTruthy();
+    if (!t) throw Error("turn");
+    await c.handler(f.sender).apply(t, f.work("attachments"));
     expect(files).toEqual(["F444", "F111"]);
     const only = { ...msg, subtype: "file_share", text: "", files: [{ id: "F555" }] };
     expect(threadEvent(only, "T01", opts)).toBeUndefined();
@@ -1162,6 +1201,176 @@ it("routes prose through the workflow, isolates speakers and distinguishes side 
     expect(turn.mode).toBe("ask");
     expect(turn.followUp?.target).toBeUndefined();
     expect(other.body).not.toContain("How many parcels?");
+    expect(f.actions).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+it("holds an uncertain Slack send through restart and reconciles a late receipt", async () => {
+  let now = 0;
+  const keys: string[] = [];
+  const f = fixture({
+    now: () => now,
+    warn: () => {},
+    feedback: {
+      postMessage: async (m) => {
+        keys.push(m.deliveryKey ?? "");
+        return { ok: false, error: "network" };
+      },
+      thread: async () => ({
+        ok: true,
+        value:
+          now < 120000
+            ? []
+            : [{ user: "U100", bot: true, key: keys[0]!, ts: postTs, text: "delivered" }],
+      }),
+    },
+  });
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = f.work("delayed");
+    const t = await h.prepare(f.event, w);
+    if (!t) throw Error("turn");
+    await h.apply(t, w);
+    await c.poll();
+    now = 4000;
+    await f.make().poll();
+    expect(keys).toHaveLength(1);
+    now = 120000;
+    await f.make().poll();
+    expect(keys).toHaveLength(1);
+    expect(
+      JSON.parse(readFileSync(join(f.stateDir, "conversations.json"), "utf8")).delayed.done,
+    ).toBe(true);
+  } finally {
+    f.close();
+  }
+});
+it("retries transient submissions with the original key and a single receipt", async () => {
+  let now = 1000;
+  const f = fixture({
+    now: () => now,
+    dispatch: true,
+    warn: () => {},
+    answer: JSON.stringify({ action: "change", message: "Proceed", pull: 0 }),
+  });
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = { ...f.work("dispatch"), workflow: "fix" };
+    const t = await h.prepare(f.event, w);
+    if (!t) throw Error("turn");
+    await h.apply(t, w);
+    f.current().artifacts = {
+      decision: { type: "meta/thread_action", hash: "sha256:abc", sizeBytes: 60 },
+    } as unknown as RunView["artifacts"];
+    const keys: string[] = [];
+    f.sender.submitWorkItem = async (req) => {
+      keys.push(req.dedupeKey);
+      return keys.length === 1
+        ? { ok: false, error: { code: "unavailable", message: "offline" } }
+        : { ok: true, value: { runId: "r2", workItemId: "w2", duplicate: false } };
+    };
+    await c.poll();
+    expect(f.posts).toHaveLength(0);
+    now += 5000;
+    await f.make().poll();
+    expect(keys).toEqual(["thread:r1", "thread:r1"]);
+    expect(f.posts).toHaveLength(1);
+  } finally {
+    f.close();
+  }
+});
+it("keeps reactions working without assistant status scope", async () => {
+  const calls: string[] = [];
+  const f = fixture({
+    warn: () => {},
+    feedback: {
+      reaction: async (_m, name, on) => {
+        calls.push((on ? "+" : "-") + name);
+        return { ok: true, value: undefined };
+      },
+      threadStatus: async () => ({ ok: false, error: "missing_scope" }),
+    },
+  });
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = f.work("status");
+    const t = await h.prepare(f.event, w);
+    if (!t) throw Error("turn");
+    await c
+      .handler({
+        ...f.sender,
+        submitWorkItem: async (req) => {
+          const r = await f.sender.submitWorkItem(req);
+          f.current().status = "running";
+          return r;
+        },
+      })
+      .apply(t, w);
+    await c.poll();
+    f.current().status = "succeeded";
+    await c.poll();
+    expect(calls).toEqual(["+eyes", "-eyes", "+white_check_mark"]);
+  } finally {
+    f.close();
+  }
+});
+
+it("announces one draft across a blocked and resumed run", async () => {
+  const f = fixture();
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = f.work("changes");
+    const turn = await h.prepare(f.event, w);
+    if (!turn) throw Error("turn");
+    await h.apply(turn, w);
+    const v = f.current();
+    Object.assign(v, {
+      template: { name: "build" },
+      effects: {
+        pr: { status: "succeeded", effect: "github.open_pull_request", result: { number: 8 } },
+      },
+    });
+    for (const status of ["running", "blocked", "running"] as const) {
+      v.status = status;
+      await c.poll();
+    }
+    expect(f.posts.map((m) => m.text.split("\n")[0])).toEqual([
+      "I opened a draft for review.",
+      "Work is paused. Check the blocked stage in AgentRail.",
+    ]);
+  } finally {
+    f.close();
+  }
+});
+it("reports a stale answer to the requester", async () => {
+  const f = fixture();
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = f.work("ask");
+    const turn = await h.prepare(f.event, w);
+    if (!turn) throw Error("turn");
+    await h.apply(turn, w);
+    Object.assign(f.current(), {
+      status: "awaiting_input",
+      current: { kind: "question", questionId: "q", question: "Confirm the count?" },
+    });
+    const next = f.work("answer");
+    const reply = await h.prepare({ ...f.event, fields: { ...f.event.fields, plain: true } }, next);
+    if (!reply || reply.mode !== "answer") throw Error("answer");
+    const rejecting = c.handler({
+      ...f.sender,
+      act: async () => ({ ok: false, error: { code: "stale_binding", message: "changed" } }),
+    });
+    await rejecting.apply(reply, next);
+    await f.make().poll();
+    expect(f.posts.filter((m) => m.text.includes("stale_binding"))).toHaveLength(1);
     expect(f.actions).toEqual([]);
   } finally {
     f.close();

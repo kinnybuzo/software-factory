@@ -1578,6 +1578,10 @@ export function createProjection(options: ProjectionOptions, saved?: ProjectionS
     restrictedBlob: (hash: string) =>
       restricted.has(hash) || classifiedContent().classification(hash) === "restricted",
     findingsReports: () => clone(reports),
+    attachmentType(hash: string) {
+      const type = artifacts.get(hash)?.type;
+      return type?.startsWith("attachment/") ? type : undefined;
+    },
     referencesBlob: (hash: string) => blobReferences.has(hash) && !tombstones.has(hash),
     enableSlack() {
       slackEnabled = true;

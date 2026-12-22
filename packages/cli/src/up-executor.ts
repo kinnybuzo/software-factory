@@ -160,10 +160,11 @@ export function laneExecutor(options: LaneExecutorOptions): AgentStageExecutor {
     let outcome: AgentStageOutcome;
     let closeFailed = false;
     try {
+      const { priceTable, ...deps } = options.deps;
       outcome = await runAgentAttempt(
         {
-          ...options.deps,
-          ...attemptPrices(request, options.deps.priceTable),
+          ...deps,
+          ...attemptPrices(request, priceTable),
           gitCredential,
           sandboxes: mcp?.deps.sandboxes ?? value.sandboxes,
           ...(mcp?.deps.mcpServers ? { mcpServers: mcp.deps.mcpServers } : {}),
@@ -204,5 +205,5 @@ export function attemptPrices(
   const model = harnessModel(selector);
   if (!selector || !model) return {};
   const price = priceFor(prices, selector);
-  return price ? { priceTable: { ...prices, [model]: price } } : {};
+  return price ? { priceTable: { [model]: price } } : {};
 }

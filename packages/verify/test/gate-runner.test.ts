@@ -696,6 +696,15 @@ describe("createAgentCheckPublisher", () => {
         }),
       );
       expect(agentRunFacts(events).pull).toEqual(pull);
+      const newer = [
+        ...events,
+        {
+          ...envelope("artifact.recorded", { runId: RUN, kind: "git/change" }),
+          typeVersion: 2,
+        } as FactoryEvent,
+      ];
+      expect(agentRunFacts(newer).current).toBeUndefined();
+      expect(agentRunFacts(newer).pass).toBeUndefined();
       expect(await publisher.publish(RUN, {}, signal)).toEqual({
         ok: true,
         value: { checkRunId: 1 },

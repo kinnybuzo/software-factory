@@ -1,5 +1,7 @@
 import type { GitHubClient } from "@agentrail/github";
+import type { Effector } from "@agentrail/workflow";
 import { gitChangeOf, pullNumberOf, type RunView } from "@agentrail/workflow";
+import { fail } from "./github.ts";
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
 const sha = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{40}$/.test(v);
@@ -45,8 +47,8 @@ export function threadPulls(client: GitHubClient, login: string) {
       !object(v.base) ||
       !object(v.head.repo) ||
       !object(v.base.repo) ||
-      v.head.repo.full_name !== p.repo ||
-      v.base.repo.full_name !== p.repo ||
+      String(v.head.repo.full_name).toLowerCase() !== p.repo.toLowerCase() ||
+      String(v.base.repo.full_name).toLowerCase() !== p.repo.toLowerCase() ||
       v.head.sha !== p.headSha ||
       v.head.ref !== p.ref.slice("refs/heads/".length) ||
       v.base.ref !== p.baseRef.replace(/^refs\/heads\//, "") ||
@@ -58,15 +60,37 @@ export function threadPulls(client: GitHubClient, login: string) {
     return { state: v.state, files: v.changed_files, base: v.base.sha };
   }
   const read = (p: ThreadPull, signal = AbortSignal.timeout(12000)) => request(p, signal);
-  async function setState(
+  // Scoped to a coordinator-verified binding. Do not expose arbitrary PATCH
+  // parameters or a generic state-changing stage to workflow authors.
+  function setState(
     p: ThreadPull,
     state: "open" | "closed",
     authorized: () => Promise<boolean>,
-  ) {
-    const before = await read(p);
-    if (!before || !(await authorized())) return false;
-    if (before.state === state) return true;
-    return (await request(p, AbortSignal.timeout(12000), state))?.state === state;
+  ): Effector {
+    return {
+      name: "github.set_draft_state",
+      requiresApproval: false,
+      guarantee: "lookup",
+      async apply(requested, signal) {
+        if (
+          requested.effect !== this.name ||
+          requested.workItem.repo?.toLowerCase() !== p.repo.toLowerCase()
+        )
+          return fail("invalid_effect", "Wrong repository or effect");
+        try {
+          const before = await read(p, signal);
+          if (
+            before &&
+            (await authorized()) &&
+            (before.state === state || (await request(p, signal, state))?.state === state)
+          )
+            return { ok: true, result: { number: p.number, state, headSha: p.headSha } };
+          return fail("stale_binding", "Draft binding or authority changed");
+        } catch {
+          return fail("github_unavailable", "Draft lookup or update could not be confirmed", true);
+        }
+      },
+    };
   }
   // Compare every changed path, mode and blob on both bases. A truncated tree, conflict,
   // extra file, unrelated edit or a changed base never retires the first draft.
@@ -94,7 +118,11 @@ export function threadPulls(client: GitHubClient, login: string) {
     if (paths.length) return JSON.stringify(paths.map((k) => [k, base.get(k), head.get(k)]));
   }
   async function equivalent(old: ThreadPull, next: ThreadPull) {
-    if (old.repo !== next.repo || old.number === next.number || old.baseRef !== next.baseRef)
+    if (
+      old.repo.toLowerCase() !== next.repo.toLowerCase() ||
+      old.number === next.number ||
+      old.baseRef !== next.baseRef
+    )
       return false;
     const [first, second] = await Promise.all([read(old), read(next)]);
     if (!first || second?.state !== "open" || second.base !== next.baseSha) return false;

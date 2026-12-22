@@ -83,7 +83,7 @@ export interface SlackWebApi {
 
 export type SlackWebApiOptions = {
   /** The app-level token, for `apps.connections.open` only. */
-  appToken: string;
+  appToken?: string;
   /** The bot token, for messages. */
   botToken: string;
   /** Default `https://slack.com/api/`. Tests point it at a fake on 127.0.0.1. */
@@ -104,7 +104,10 @@ export const PERMANENT_AUTH_ERRORS: ReadonlySet<string> = new Set([
   "missing_args",
 ]);
 
-export function slackWebApi(options: SlackWebApiOptions): SlackWebApi {
+export function slackWebApi(options: SlackWebApiOptions): SlackWebApi & {
+  identity(): Promise<SlackApiResult<Record<string, unknown>>>;
+  fileInfo(id: string): Promise<SlackApiResult<Record<string, unknown>>>;
+} {
   const base = new URL(options.baseUrl ?? "https://slack.com/api/");
   if (!base.pathname.endsWith("/")) base.pathname += "/";
   const call = options.fetch ?? fetch;
@@ -174,7 +177,10 @@ export function slackWebApi(options: SlackWebApiOptions): SlackWebApi {
   }
 
   return {
+    identity: () => request("auth.test", options.botToken),
+    fileInfo: (file: string) => request("files.info", options.botToken, { query: { file } }),
     async openConnection() {
+      if (!options.appToken) return { ok: false, error: "not_authed" };
       const result = await request("apps.connections.open", options.appToken);
       if (!result.ok) return result;
       const url = result.value.url;

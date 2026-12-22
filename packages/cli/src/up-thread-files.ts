@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { existsSync, readdirSync, statSync, unlinkSync, utimesSync } from "node:fs";
 import { join } from "node:path";
+import { directoryBlobStore } from "@agentrail/verify";
 import {
   type AgentStageRequest,
   type BlobStore,
@@ -24,12 +26,47 @@ type Item = AgentStageRequest["workItem"];
 // Coordinator-private attachment bindings. Only the authenticated intake path can mint one.
 // Work text, params, generated tasks and model output cannot grant access to a blob.
 export function threadFiles(stateDir: string) {
+  // Private inputs have no artifact manifest. Give them a separate cache,
+  // never the shared evidence directory or its download route.
+  const cache = join(stateDir, "thread-inputs");
+  const inputs = directoryBlobStore(cache);
+  function prune(now: number) {
+    const cutoff = now - 7 * 86400_000;
+    const live = new Set<string>();
+    for (const file of readdirSync(stateDir)) {
+      if (!/^thread-files-[a-f0-9]{64}\.json$/.test(file)) continue;
+      const path = join(stateDir, file);
+      if (statSync(path).mtimeMs < cutoff) {
+        unlinkSync(path);
+        continue;
+      }
+      for (const f of privateState<Binding>(path, () => ({ sources: [] })).read().files ?? [])
+        if (f && "hash" in f) live.add(f.hash.slice(7));
+    }
+    if (!existsSync(cache)) return;
+    for (const file of readdirSync(cache)) {
+      const match = /^sha256-([a-f0-9]{64})(?:\.type)?$/.exec(file);
+      if (!match?.[1] || live.has(match[1])) continue;
+      const path = join(cache, file);
+      if (statSync(path).mtimeMs < cutoff) unlinkSync(path);
+    }
+  }
   function binding(id: string, item: Pick<WorkItemRequest, "repo" | "requester">) {
-    const scope = JSON.stringify([id, item.repo, item.requester.kind, item.requester.id]);
+    const scope = JSON.stringify([
+      id,
+      item.repo?.toLowerCase(),
+      item.requester.kind,
+      item.requester.id,
+    ]);
     const key = createHash("sha256").update(scope).digest("hex");
-    return privateState<Binding>(join(stateDir, `thread-files-${key}.json`), () => ({
-      sources: [],
-    }));
+    const path = join(stateDir, `thread-files-${key}.json`);
+    return {
+      ...privateState<Binding>(path, () => ({ sources: [] })),
+      touch() {
+        const now = new Date();
+        if (existsSync(path)) utimesSync(path, now, now);
+      },
+    };
   }
 
   function merge(ref: ReturnType<typeof binding>, incoming: Binding) {
@@ -50,17 +87,18 @@ export function threadFiles(stateDir: string) {
   function bind(work: WorkItemRequest, sources: Upload[], target?: string) {
     merge(binding(target ?? workItemIdFor(work.dedupeKey), work), { sources });
   }
-  function inherit(from: Item, key: string, target?: string) {
-    merge(binding(target ?? workItemIdFor(key), from), binding(from.id, from).read());
+  function inherit(from: Item, key: string, target?: Item) {
+    merge(binding(target?.id ?? workItemIdFor(key), target ?? from), binding(from.id, from).read());
   }
 
   // Fetch after acknowledgment, during lease preparation. Later stages and retries
   // read the pinned blob, never a mutable thread or an expiring CDN URL.
-  function resolver(c: Connections, blobs: BlobStore) {
+  function resolver(c: Connections, blobs: BlobStore = inputs) {
     return async (item: Item, signal: AbortSignal): Promise<Files | undefined> => {
       const ref = binding(item.id, item);
       const saved = ref.read();
       if (!saved.sources.length) return;
+      ref.touch();
 
       let remaining = budget;
       const files: Files = [];
@@ -69,7 +107,10 @@ export function threadFiles(stateDir: string) {
         const cached = saved.files?.[i];
         if (cached && "hash" in cached) {
           if (cached.sizeBytes > remaining) files.push({ name: cached.name, unavailable: "limit" });
-          else {
+          else if (!(await blobs.get(cached.hash))) {
+            // Keep the pin. Never replace missing bytes with a changed upload.
+            files.push({ name: cached.name, unavailable: "inaccessible" });
+          } else {
             remaining -= cached.sizeBytes;
             files.push({ ...cached, ...(source.origin ? { origin: source.origin } : {}) });
           }
@@ -98,11 +139,18 @@ export function threadFiles(stateDir: string) {
           if (prior && "hash" in prior && (!saved.files?.[i] || !("hash" in saved.files[i])))
             return resolver(c, blobs)(item, signal);
         }
-        ref.write({ ...saved, files });
+        ref.write({
+          ...saved,
+          files: files.map((file, i) => {
+            const old = saved.files?.[i];
+            return old && "hash" in old ? old : file;
+          }),
+        });
       }
       return files;
     };
   }
-  return { bind, inherit, resolver };
+  const hasAttachments = (item: Item) => binding(item.id, item).read().sources.length > 0;
+  return { bind, inherit, resolver, inputs, prune, hasAttachments };
 }
 export type ThreadFiles = ReturnType<typeof threadFiles>;

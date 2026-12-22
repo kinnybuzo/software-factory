@@ -47,6 +47,8 @@ export type ThreadTurn = {
   mode: "ask" | "run" | "answer" | "guide";
   /** Exact inbound Slack message, distinct from the thread root. */
   messageTs?: string;
+  /** Only the fields required for history, after durable admission. */
+  context?: { files?: string[]; line?: string; hunk?: string; snapshot?: string };
   /** Bound before admission so replay cannot retarget a later run. */
   followUp?: { workflow: string; sourceId?: string; target?: { id: string; version: string } };
   runId?: string;
@@ -55,6 +57,9 @@ export type ThreadTurn = {
   text: string;
 };
 export type ThreadHandler = {
+  enabled?(sourceId: string): boolean;
+  interested?(event: GitHubCommentObservation): Promise<boolean>;
+  defer?(id: string, deliver: () => Promise<boolean>, provider: "slack" | "github"): void;
   prepare(event: IntakeObservation, work: WorkItemRequest): Promise<ThreadTurn | false | undefined>;
   apply(turn: ThreadTurn, work: WorkItemRequest): Promise<Result<void>>;
 };
@@ -609,16 +614,40 @@ export function createPushIntake(options: PushIntakeOptions) {
     admission: PushAdmission,
     coordinator: PushCoordinator,
     store: PushAdmissionStore,
+    deferred = false,
   ): Promise<Result<PushMatch>> {
     const { match, completed } = admission;
     if (completed) return { ok: true, value: match };
+    const threads =
+      match.record.sourceId && coordinator.threads?.enabled?.(match.record.sourceId) === false
+        ? undefined
+        : coordinator.threads;
+    if (match.request && match.turn && threads?.defer && !deferred) {
+      // The admission is durable. Provider reads and submissions can outlive the socket ack.
+      threads.defer(
+        match.record.deliveryId,
+        async () => (await apply(admission, coordinator, store, true)).ok,
+        match.turn.identity.kind === "slack" ? "slack" : "github",
+      );
+      return { ok: true, value: match };
+    }
     if (match.action && !coordinator.actOnGitHubComment)
       return unavailable("GitHub comment run actions are unavailable");
     const recorded = await coordinator.recordIntake(match.record);
     if (!recorded.ok) return recorded;
     if (match.request && match.turn) {
-      if (!coordinator.threads) return unavailable("Thread handler unavailable");
-      const sent = await coordinator.threads.apply(match.turn, match.request);
+      if (!threads) {
+        const rejected = await coordinator.recordIntake({
+          deliveryId: `${match.record.deliveryId}:disabled`,
+          sourceType: match.record.sourceType,
+          outcome: "rejected",
+          reason: "thread_handler_disabled",
+        });
+        if (!rejected.ok) return rejected;
+        store.complete(match.record.deliveryId);
+        return { ok: true, value: match };
+      }
+      const sent = await threads.apply(match.turn, match.request);
       if (!sent.ok) return sent;
     } else if (match.request) {
       const submitted = await coordinator.submitWorkItem(match.request);
@@ -661,6 +690,31 @@ export function createPushIntake(options: PushIntakeOptions) {
       }
       return apply(existing, coordinator, store);
     }
+    if (
+      isGitHubComment(observation) &&
+      observation.command.kind === "reply" &&
+      !observation.command.tagged &&
+      coordinator.threads?.interested &&
+      !(await coordinator.threads.interested(observation))
+    ) {
+      return apply(
+        store.commit(
+          {
+            record: {
+              deliveryId: observation.deliveryId,
+              sourceId: observation.source.id,
+              sourceType: observation.type,
+              externalId: observation.externalId,
+              outcome: "ignored",
+              reason: "not_a_command",
+            },
+          },
+          eventTime,
+        ),
+        coordinator,
+        store,
+      );
+    }
     const selected = select(observation, directory);
     const decision =
       "comment" in selected
@@ -669,7 +723,12 @@ export function createPushIntake(options: PushIntakeOptions) {
     if (!decision.ok) return decision;
     if (decision.value.request && coordinator.threads) {
       const { request, record } = decision.value;
-      const turn = await coordinator.threads.prepare(observation, request);
+      let turn: ThreadTurn | false | undefined;
+      try {
+        turn = await coordinator.threads.prepare(observation, request);
+      } catch {
+        return unavailable("Could not prepare the thread binding");
+      }
       if (turn === false) {
         const { workItemId: _id, workflow: _workflow, ...rest } = record;
         return apply(

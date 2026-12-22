@@ -86,7 +86,7 @@ export type SlackApprovalVote = {
   bindsTo: CardValue["bindsTo"];
   actor: Principal;
   identity: SlackIdentity;
-  card: MessageRef & { title: string };
+  card: MessageRef & { title: string; thread?: boolean };
 };
 
 /** The same action and receipt key are used when replaying a prepared vote. */
@@ -111,6 +111,7 @@ export type SlackAppOptions = {
   intake: SlackIntake;
   /** Only previously admitted threads can deliver non-mention messages. */
   threads?: {
+    enabled?: (source: string) => boolean;
     bot: string;
     attachments?: boolean;
     bound(team: string, channel: string, root: string): boolean;
@@ -306,7 +307,7 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
       incoming && options.threads
         ? threadEvent(incoming, String(envelope.payload.team_id), options.threads)
         : undefined;
-    if (incoming && !thread) return { ok: true, matches: [] };
+    if (incoming && !thread && incoming.type !== "app_mention") return { ok: true, matches: [] };
     // Reuse the configured mention source and all its normal directory and channel checks.
     const payload = thread?.plain
       ? { ...envelope.payload, event: { ...incoming, type: "app_mention" } }
@@ -320,6 +321,14 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
     const at = envelope.type === "events_api" ? occurredAt(envelope.payload) : undefined;
     const matches: PushMatch[] = [];
     for (const sourceId of options.sources) {
+      if (incoming && options.threads) {
+        const enabled = options.threads.enabled?.(sourceId) ?? true;
+        if (enabled && !thread) {
+          report("Slack mention excluded by thread filters");
+          continue;
+        }
+        if (!enabled && thread?.plain) continue;
+      }
       const delivery: VerifiedDelivery = {
         sourceId,
         provider: "slack",
@@ -337,7 +346,7 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
         continue;
       }
       for (const observation of parsed.observations) {
-        if (thread) {
+        if (thread && (options.threads?.enabled?.(sourceId) ?? true)) {
           Object.assign(observation.fields, thread);
           if (thread.files && !text(incoming?.text))
             observation.title = "Inspect the attached files.";
@@ -510,9 +519,18 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
       key,
       identity,
     };
+    const thread = text(object(p.message)?.thread_ts) ?? text(object(p.container)?.thread_ts);
     const vote =
       channel && messageTs
-        ? { ...actionVote, card: { channel, ts: messageTs, title: item.title } }
+        ? {
+            ...actionVote,
+            card: {
+              channel,
+              ts: messageTs,
+              title: item.title,
+              ...(thread && thread !== messageTs && options.threads && { thread: true }),
+            },
+          }
         : undefined;
     const result =
       vote && options.recordVote
@@ -563,6 +581,9 @@ export function createSlackApp(options: SlackAppOptions): SlackApp {
       return options.web.postMessage({ channel, ...card, ...(deliveryKey && { deliveryKey }) });
     },
     async refreshApproval(vote) {
+      // Only the thread publisher edits its card. An outbox retry must never
+      // overwrite a later quorum or put buttons back after a decision.
+      if (vote.card.thread && options.threads) return { ok: true, value: undefined };
       const { body } = await renderVote(vote);
       return options.web.update({ channel: vote.card.channel, ts: vote.card.ts, ...body });
     },
