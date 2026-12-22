@@ -8,6 +8,7 @@ import type {
   Harness,
   Identifier,
   Metadata,
+  ReasoningEffort,
 } from "./common.ts";
 
 /**
@@ -22,10 +23,14 @@ export type ModelRouter = {
   spec: ModelRouterSpec;
 };
 
-/** A concrete model target (never a wildcard or another router) with an optional harness override. */
+/**
+ * A concrete model target (never a wildcard or another router) with optional harness and effort
+ * overrides.
+ */
 export type ModelRouteTarget = {
   model: ConcreteModel;
   harness?: Harness;
+  effort?: ReasoningEffort;
 };
 
 /** An ordered deterministic routing rule evaluated with CEL against work, stage, and diff context. */

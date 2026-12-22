@@ -424,6 +424,7 @@
       "name": "@agentrail/harness",
       "version": "0.0.0",
       "dependencies": {
+        "@agentrail/contracts": "workspace:*",
         "@agentrail/sandbox": "workspace:*",
       },
       "devDependencies": {

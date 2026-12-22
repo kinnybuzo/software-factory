@@ -17,8 +17,8 @@
  * - A token may call only the models the run's pinned workflow uses (`workflowModelGrant`): for
  *   each agent stage, the model its attempt's request carries, which is the stage's own or, under
  *   a team policy that restricts models, the harness default the run's config pinned when it was
- *   compiled, never one read from this installation's harness registry (P2-F81); and each judge's
- *   model. Every one is checked against the pinned policy, and one it doesn't allow is left out.
+ *   compiled, never one read from this installation's harness registry (P2-F81); each target of a
+ *   selected router; and each judge's model. Every one is checked against the pinned policy.
  * - With `--serve-workers` (`leaseFile`), tokens are per lease and outlive a coordinator restart
  *   (ADR-0014). The file, the proxy's spend ledger, keeps each lease token's record (its SHA-256,
  *   never the token), each run's account (the allowance, what its requests settled, and what was
@@ -70,12 +70,14 @@ import {
   upstreamsFromEnv,
 } from "@agentrail/model-proxy";
 import {
+  agentModelSelection,
   branchAgent,
   type CompiledFactory,
   type CompiledWorkflow,
   harnessRefusal,
   modelRefusal,
   restrictsModels,
+  routerTargets,
 } from "@agentrail/workflow";
 import { credentialRequest, type EnterCredentialLane } from "./credential-lane.ts";
 
@@ -449,6 +451,8 @@ export function warnUnpricedModels(
  *   runs its installed default, so that default is what is granted, as before.
  * - A stage's model is granted only on the route its harness uses for that selector.
  *   Every attempt's agent counts, a fanout's branches included (P2-R3a H6).
+ * - A routed stage may run any agent target of its selected router, including on retry or
+ *   fallback. Check each target using its own harness override or the stage's inherited harness.
  * - **The final grant is checked against the pinned policy** (`RunConfig.policy.allow`), every
  *   model of it, a judge's included: one the policy doesn't allow is refused, whatever named it.
  */
@@ -458,43 +462,49 @@ export function workflowModelGrant(
   authorLogin = "",
 ): { models: string[]; refused: string[] } {
   const wanted = new Set<string>();
-  const defaults = workflow.definition.spec.defaults;
   const allow = workflow.policy?.allow;
   const restricted = restrictsModels(allow);
   const label = `team policy v${workflow.teamPolicy?.version ?? 0}`;
   const refused: string[] = [];
-  for (const stage of agentStagesOf(workflow)) {
-    const agent = workflow.agents[stage.agent ?? stage.id]?.meta;
-    const harness =
-      stage.harness ??
-      agent?.harness ??
-      defaults?.harness ??
-      workflow.factoryDefaults.harness ??
-      "claude-code";
+  const grantStageModel = (stageId: string, harness: string, model: string | undefined) => {
     const denied = harnessRefusal(allow, harness, label);
     if (denied !== undefined) {
-      refused.push(`Stage ${stage.id}'s ${denied}.`);
-      continue;
+      refused.push(`Stage ${stageId}'s ${denied}.`);
+      return;
     }
-    const model =
-      stage.model ??
-      agent?.model ??
-      defaults?.model ??
-      workflow.factoryDefaults.model ??
-      workflow.harnessModels?.[harness] ??
-      (restricted ? undefined : defaultHarnessModel(harness));
     // A harness like Gemini CLI has a fixed route even when no stage pins its model: the
     // CLI uses its installed default, so without pinning the grant authorises the whole route
     // with a wildcard. Under a policy that restricts models no wildcard is granted; the decider
-    // refuses the unpinned stage for the same reason (`restricted ? undefined`: above).
+    // refuses the unpinned stage for the same reason.
     if (model === undefined) {
-      if (restricted) continue;
+      if (restricted) return;
       const fixedRoute = harnessModelProvider(harness);
       if (fixedRoute !== undefined) wanted.add(`${fixedRoute}/*`);
-      continue;
+      return;
     }
     const route = harnessModelProvider(harness, model);
     if (route && model.startsWith(`${route}/`)) wanted.add(model);
+  };
+  for (const stage of agentStagesOf(workflow)) {
+    const { harness, model, router } = agentModelSelection(stage, workflow);
+    if (router !== undefined) {
+      const spec = workflow.routers?.[router];
+      if (spec !== undefined) {
+        for (const item of routerTargets(spec)) {
+          // The classifier model itself is never an agent attempt's target.
+          if (item.label === "classifier") continue;
+          grantStageModel(stage.id, item.target.harness ?? harness, item.target.model);
+        }
+      }
+      continue;
+    }
+    grantStageModel(
+      stage.id,
+      harness,
+      model ??
+        workflow.harnessModels?.[harness] ??
+        (restricted ? undefined : defaultHarnessModel(harness)),
+    );
   }
   // compile includes only gates referenced by the effective stages and their preconditions.
   for (const gate of Object.values(workflow.gates)) {

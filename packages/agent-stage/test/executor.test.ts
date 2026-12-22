@@ -331,6 +331,7 @@ describe("triage", () => {
     );
     const [turn] = await fake.recorded();
     if (!turn) throw new Error("no turn recorded");
+    expect(turn.args).not.toContain("--effort");
     const allowed = turn.args.slice(turn.args.indexOf("--allowedTools") + 1);
     expect(allowed.slice(0, 9)).toEqual([
       "Read",
@@ -371,6 +372,16 @@ describe("triage", () => {
     // The proxy fetched the credential, and it never reached the sandbox.
     expect(proxy.tokens).toEqual([FAKE_TOKEN]);
     expectCleanedUp();
+  });
+
+  test("passes the attempt's reasoning effort to Claude Code", async () => {
+    const fake = await triageHarness();
+    const executor = createAgentStageExecutor(deps(fake.factory));
+    kind(await executor.run(triageRequest({ effort: "high" }), hooks()), "submitted");
+    const [turn] = await fake.recorded();
+    if (!turn) throw new Error("no turn recorded");
+    const effort = turn.args.indexOf("--effort");
+    expect(turn.args.slice(effort, effort + 2)).toEqual(["--effort", "high"]);
   });
 
   test("asks again for an invalid output and accepts the fixed one", async () => {

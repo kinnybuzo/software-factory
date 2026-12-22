@@ -18,6 +18,7 @@ import type {
   OutputRef,
   Permissions,
   ProfileRef,
+  ReasoningEffort,
   RouterRef,
   RunnerRef,
   StageRef,
@@ -61,7 +62,8 @@ export type StageCommon = {
 export type AgentStageBody = {
   /**
    * The agent, `.factory/agents/<agent>.md` (agent.schema.json). Omitted: the agent named after
-   * the stage id. The stage's own harness, model, permissions and limits override the agent's.
+   * the stage id. The stage's own harness, model, effort, permissions and limits override the
+   * agent's.
    */
   agent?: Name;
   /**
@@ -76,6 +78,7 @@ export type AgentStageBody = {
   permissions?: Permissions;
   harness?: Harness;
   model?: ModelSelector;
+  effort?: ReasoningEffort;
   router?: RouterRef;
   limits?: Limits;
   runner?: RunnerRef;

@@ -3,7 +3,12 @@
 export type { GateStage } from "@agentrail/contracts";
 export { connectionNeeds, MCP_PROVIDER, poolRunsMcp } from "./decide/agent-attempt.ts";
 export type { ProfileChoice } from "./decide/agent-profile.ts";
-export { chooseProfile, eligibleProfiles, resolveAgent } from "./decide/agent-profile.ts";
+export {
+  agentModelSelection,
+  chooseProfile,
+  eligibleProfiles,
+  resolveAgent,
+} from "./decide/agent-profile.ts";
 export {
   hydrateRestrictedArtifact,
   pullNumberOf,

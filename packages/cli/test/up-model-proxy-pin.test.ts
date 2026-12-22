@@ -8,6 +8,7 @@
  * compiled (a resumed run after an upgrade), and never a model the pinned policy doesn't allow.
  */
 import { defaultHarnessModel } from "@agentrail/agent-stage";
+import type { ModelRouterSpec } from "@agentrail/contracts";
 import {
   type CompiledFactory,
   type CompiledWorkflow,
@@ -15,7 +16,7 @@ import {
   type RunConfig,
 } from "@agentrail/workflow";
 import { afterEach, describe, expect, it } from "vitest";
-import { coordinatorFor, implementFactory } from "../../workflow/test/dispatch-harness.ts";
+import { coordinatorFor, HELLO, implementFactory } from "../../workflow/test/dispatch-harness.ts";
 import {
   type ModelProxy,
   startModelProxy,
@@ -68,6 +69,96 @@ const ask = (proxy: ModelProxy, token: string, model: string) =>
     headers: { "content-type": "application/json", "x-api-key": token },
     body: JSON.stringify({ model: model.split("/")[1], max_tokens: 10, messages: [] }),
   });
+
+describe("model grants for routed attempts", () => {
+  const FALLBACK = "openai/gpt-5.5";
+  const ROUTED: ModelRouterSpec = {
+    strategy: "rules",
+    default: { model: PINNED },
+    fallbacks: [{ model: FALLBACK, harness: "codex", effort: "xhigh" }],
+    rules: [
+      { id: "retry", when: "stage.retry_count > 0", target: { model: OTHER } },
+      { id: "mismatched", when: "false", target: { model: "openai/gpt-mismatch" } },
+    ],
+  };
+
+  it("grants only concrete targets of the router selected by stage precedence", async () => {
+    const base = await workflowOf({});
+    const stage = base.definition.spec.stages[0];
+    if (stage?.kind !== "agent") throw new Error("expected an agent stage");
+    stage.router = "selected";
+    base.definition.spec.defaults = { ...base.definition.spec.defaults, router: "unused" };
+    const workflow: CompiledWorkflow = {
+      ...base,
+      routers: {
+        selected: ROUTED,
+        unused: { strategy: "rules", default: { model: "anthropic/claude-unused" } },
+      },
+      factoryDefaults: { ...base.factoryDefaults, model: "anthropic/claude-shadowed" },
+    };
+    expect(workflowModels(workflow)).toEqual([PINNED, FALLBACK, OTHER]);
+    const restricted = workflowModelGrant({
+      ...workflow,
+      policy: { allow: { models: [PINNED, FALLBACK] } },
+    });
+    expect(restricted.models).toEqual([PINNED, FALLBACK]);
+    expect(restricted.refused).toEqual([expect.stringContaining(`model ${OTHER}`)]);
+    delete stage.router;
+    stage.model = INSTALLED;
+    expect(workflowModels(workflow)).toEqual([INSTALLED]);
+  });
+
+  it("authorizes a lease's policy-eligible fallback on its overridden harness route", async () => {
+    const base = await workflowOf({});
+    const stage = base.definition.spec.stages[0];
+    if (stage?.kind !== "agent") throw new Error("expected an agent stage");
+    stage.router = "selected";
+    const factory = await pinned({
+      definition: base.definition,
+      routers: { selected: ROUTED },
+      teamPolicy: POLICY,
+      policy: { allow: { harnesses: ["codex"], models: [PINNED, FALLBACK] } },
+    });
+    const workflow = factory.get("acme.implement") as CompiledWorkflow;
+    expect(workflowModels(workflow)).toEqual([FALLBACK]);
+    const c = await coordinatorFor({ factory });
+    const worker = c.worker("alice-mbp");
+    await worker.live.hello(worker.node, { ...HELLO, harnesses: ["codex"] });
+    const runId = await c.submit();
+    const assigned = await worker.assigned("c-1");
+    expect(assigned.request).toMatchObject({ harness: "codex", model: FALLBACK, effort: "xhigh" });
+
+    const upstream = provider();
+    const proxy = await startModelProxy({
+      env: { OPENAI_API_KEY: "test-token-openai" },
+      fetch: upstream.fetch,
+      live: async () => true,
+    });
+    opened.push(proxy);
+    const tokens = proxy.leaseTokens({ runConfig: async () => ({ limits: {}, workflow }) });
+    const at = Date.now();
+    const minted = await tokens.mint({
+      id: `mt:${assigned.lease.leaseId}`,
+      runId,
+      leaseId: assigned.lease.leaseId,
+      expiresAt: at + 60_000,
+      cap: at + 600_000,
+    });
+    if (!minted.ok) throw new Error(minted.error.message);
+    const askCodex = (model: string) =>
+      fetch(`${proxy.url}/openai/v1/responses`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${minted.value.token}`,
+        },
+        body: JSON.stringify({ model, input: "test" }),
+      });
+    expect((await askCodex("gpt-5.5")).status).toBe(200);
+    expect((await askCodex("gpt-unrelated")).status).toBe(403);
+    expect(upstream.models).toEqual(["gpt-5.5"]);
+  });
+});
 
 describe("model grants follow the harness's provider route", () => {
   for (const harness of ["opencode", "pi"]) {

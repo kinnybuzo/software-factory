@@ -22,7 +22,7 @@
   },
   "$defs": {
     "ModelRouteTarget": {
-      "description": "A concrete model target (never a wildcard or another router) with an optional harness override.",
+      "description": "A concrete model target (never a wildcard or another router) with optional harness and effort overrides.",
       "type": "object",
       "additionalProperties": false,
       "required": ["model"],
@@ -32,6 +32,9 @@
         },
         "harness": {
           "$ref": "common.schema.json#/$defs/Harness"
+        },
+        "effort": {
+          "$ref": "common.schema.json#/$defs/ReasoningEffort"
         }
       }
     },

@@ -7,6 +7,7 @@ import type {
   Name,
   Permissions,
   ProfileRef,
+  ReasoningEffort,
   RouterRef,
 } from "./common.ts";
 
@@ -23,6 +24,7 @@ export type Agent = {
   description: string;
   harness?: Harness;
   model?: ModelSelector;
+  effort?: ReasoningEffort;
   router?: RouterRef;
   permissions?: Permissions;
   /** The TaskProfile the agent uses when the stage names none. */

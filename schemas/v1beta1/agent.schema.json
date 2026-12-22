@@ -23,6 +23,9 @@
     "model": {
       "$ref": "common.schema.json#/$defs/ModelSelector"
     },
+    "effort": {
+      "$ref": "common.schema.json#/$defs/ReasoningEffort"
+    },
     "router": {
       "$ref": "common.schema.json#/$defs/RouterRef"
     },

@@ -263,6 +263,7 @@ export async function buildRequest(
     ...((r.model ?? config.harnessModels?.[r.harness]) === undefined
       ? {}
       : { model: (r.model ?? config.harnessModels?.[r.harness]) as string }),
+    ...(r.effort === undefined ? {} : { effort: r.effort }),
     permissions: r.permissions,
     ...(r.profile !== undefined && profileSpec
       ? { profile: { name: r.profile, spec: profileSpec } }

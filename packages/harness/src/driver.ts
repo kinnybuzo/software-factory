@@ -20,6 +20,7 @@
  * turn at a time; each turn yields its own event stream and a final result.
  */
 
+import type { ReasoningEffort } from "@agentrail/contracts";
 import type { HarnessCapabilities } from "./capabilities.ts";
 import type { Cost, HarnessError, HarnessEvent, HarnessKind, TurnStatus, Usage } from "./events.ts";
 import type { PermissionPolicy } from "./permission.ts";
@@ -63,6 +64,7 @@ export interface SessionSpec {
    */
   readonly env: Readonly<Record<string, string>>;
   readonly model?: string;
+  readonly effort?: ReasoningEffort;
   /**
    * How the harness reaches its model API (§5.6). The base URL points at the
    * factory's egress proxy, which adds the real key on the way out. The box
