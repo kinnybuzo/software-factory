@@ -2,6 +2,7 @@ import type { DirectoryAuthentication, EventEnvelope, Principal } from "@agentra
 import type { Fence } from "@agentrail/core";
 import { digestOf } from "../canonical.ts";
 import type { LeaseId, ReviewTarget, ReviewView, StartReview } from "../contract.ts";
+import { isForgeEffect } from "../forge-effects.ts";
 import { currentChange, type RunView, sameStageInstance, TERMINAL } from "../state.ts";
 import { requireSteerer } from "./access.ts";
 import { type DecisionContext, emit, refuse, samePrincipal } from "./context.ts";
@@ -54,7 +55,7 @@ export function reviewTarget(run: RunView) {
     !!a.git.pullRequest ||
     Object.values(run.effects).some(
       (e) =>
-        e.effect === "github.open_pull_request" &&
+        isForgeEffect(e.effect, "open_change") &&
         e.artifactHash === a.hash &&
         e.status === "succeeded",
     );

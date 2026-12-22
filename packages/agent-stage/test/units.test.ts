@@ -578,6 +578,17 @@ describe("policy, models and messages", () => {
     expect(harnessModelProvider("gemini")).toBe("gemini");
     expect(harnessModelProvider("claude-code")).toBe("anthropic");
     expect(harnessModelProvider("codex")).toBe("openai");
+    expect(harnessModelProvider("codex", "ollama/qwen2.5-coder")).toBe("ollama");
+    expect(harnessModelProvider("opencode", "ollama/llama3.2")).toBe("ollama");
+    expect(harnessModelProvider("pi", "openai-compatible/Qwen/Qwen2.5-Coder-32B")).toBe(
+      "openai-compatible",
+    );
+    expect(modelBaseUrl("codex", "http://127.0.0.1:7360", "ollama/qwen2.5-coder")).toBe(
+      "http://127.0.0.1:7360/ollama/v1",
+    );
+    expect(modelBaseUrl("opencode", "http://127.0.0.1:7360/", "openai-compatible/mistral")).toBe(
+      "http://127.0.0.1:7360/openai-compatible/v1",
+    );
   });
 
   it("refuses output types it can't produce", () => {

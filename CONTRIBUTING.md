@@ -6,6 +6,21 @@ Join our [Discord community](https://discord.gg/8jQhK2pZE) to ask questions, sha
 
 Please read our [Code of Conduct](CODE_OF_CONDUCT.md) before participating, and report security vulnerabilities privately via [SECURITY.md](SECURITY.md).
 
+## Before you open a pull request
+
+To keep review bandwidth focused and avoid merge conflicts in active areas of the codebase, **every pull request must justify its place before code is written**:
+
+1. **Start from a maintainer-accepted issue.** Pick up an existing open issue labeled `good first issue`, `help wanted`, or `accepted`, or an issue where a maintainer has explicitly confirmed the scope in the comments.
+2. **Wait for triage on new issues.** If you find a bug or want to propose a change, open an issue first and wait for a maintainer to confirm it before opening a PR. **Opening an issue and immediately submitting a PR for it without maintainer triage does not satisfy this requirement** and may be closed.
+3. **Narrow exceptions (no pre-existing issue required):**
+   - Small, clear documentation typo or broken-link fixes.
+   - High-impact crashes, regressions, or data-loss bugs with a concrete, real-world reproduction on `main` (please still report security vulnerabilities privately via [SECURITY.md](SECURITY.md), not as public PRs).
+4. **No drive-by audit bursts or speculative micro-PRs.** Automated/AI-generated sweeps of theoretical edge cases, unrequested refactors, or micro-optimizations without demonstrated user impact create merge conflicts for everyone and will be closed without review.
+5. **Limit concurrent open PRs.** Please keep at most **2 open pull requests** at a time unless a maintainer has approved a stacked series, and batch closely related fixes in the same package into a single PR once the issue is accepted.
+6. **Keep branches current.** Rebase onto `main` before requesting review; PRs with merge conflicts will not be reviewed until resolved.
+
+Pull requests that do not follow these guidelines—including unlinked PRs, PRs linked only to untriaged self-filed issues, or out-of-scope changes—may be blocked or closed with a link back to this policy.
+
 ## Good first areas
 
 - **Sandbox adapters.** Implement `SandboxProvider` for a new provider in `packages/sandbox/adapters/<name>`, and make it pass the shared conformance suite. The adapter guide lives in `packages/sandbox/README.md`.
@@ -74,7 +89,7 @@ You need git, [Bun](https://bun.sh) 1.4.5 or newer, and Node.js 24. The commands
 - Read [AGENTS.md](AGENTS.md); its toolchain and code-style rules apply to humans too.
 - `bun run check`, `bun run secrets:scan` and the DCO check must pass.
 - Copied third-party code needs an entry in [THIRD_PARTY.md](THIRD_PARTY.md).
-- Open a pull request against `main`. It merges once the `CI passed` check is green.
+- Open a pull request against `main` referencing the maintainer-accepted issue (`Closes #<number>`). It merges once reviewed and the `CI passed` check is green.
 
 ## Checklist by area
 

@@ -16,7 +16,13 @@ import type { CheckConclusion } from "./card.ts";
 
 export const CHECK_NAME = "Factory gates";
 
-export type CheckRef = { id: number; status: string; externalId: string | undefined };
+export type CheckRef = {
+  id: number;
+  status: string;
+  externalId: string | undefined;
+  /** The conclusion a completed check run shows; undefined while it is not completed. */
+  conclusion: string | undefined;
+};
 
 type Result<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -30,6 +36,7 @@ function checkRef(value: unknown): CheckRef {
     id: value.id,
     status: value.status,
     externalId: typeof value.external_id === "string" ? value.external_id : undefined,
+    conclusion: typeof value.conclusion === "string" ? value.conclusion : undefined,
   };
 }
 

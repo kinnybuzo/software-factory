@@ -232,6 +232,8 @@ export const CREDENTIAL_ENV_VARS: readonly string[] = Object.freeze([
   "GOOGLE_APPLICATION_CREDENTIALS",
   "GOOGLE_API_KEY",
   "GEMINI_API_KEY",
+  "OLLAMA_API_KEY",
+  "OPENAI_COMPATIBLE_API_KEY",
   "E2B_API_KEY",
 ]);
 

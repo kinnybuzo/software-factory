@@ -107,7 +107,11 @@ func relayAuth(path string, h http.Header) bool {
 		}
 	}
 	return (strings.HasPrefix(path, "/git/") && validAuth(h, false)) ||
-		((strings.HasPrefix(path, "/model/openai/") || strings.HasPrefix(path, "/model/anthropic/") || strings.HasPrefix(path, "/model/gemini/")) &&
+		((strings.HasPrefix(path, "/model/openai/") ||
+			strings.HasPrefix(path, "/model/anthropic/") ||
+			strings.HasPrefix(path, "/model/gemini/") ||
+			strings.HasPrefix(path, "/model/ollama/") ||
+			strings.HasPrefix(path, "/model/openai-compatible/")) &&
 			validAuth(h, true))
 }
 

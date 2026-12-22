@@ -53,13 +53,18 @@ export function formatBenchmarkCost(usd: number | null): string {
   return `$${usd.toFixed(2)}`;
 }
 
+/**
+ * "850ms", "16.5s", "2m 5s". Each branch rounds to the precision it shows before choosing the
+ * unit, so 999.6ms is "1.0s", 59.96s is "1m" and 119.5s is "2m", never "60.0s" or "1m 60s".
+ */
 export function formatBenchmarkLatency(ms: number | null): string {
   if (ms === null) return "—";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-  const s = ms / 1000;
-  if (s < 60) return `${s.toFixed(1)}s`;
+  if (Math.round(ms) < 1000) return `${Math.round(ms)}ms`;
+  const tenths = Math.round(ms / 100);
+  if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
+  const s = Math.round(ms / 1000);
   const m = Math.floor(s / 60);
-  const rem = Math.round(s % 60);
+  const rem = s % 60;
   return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
 }
 

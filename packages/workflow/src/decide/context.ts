@@ -40,6 +40,12 @@ export type DecisionContext = {
   /** Wave 4: the budget book this command's transaction read. */
   book?: BudgetBook;
   /**
+   * This run's inconclusive-gate resolutions, by artifact hash then gate: the command's
+   * transaction read it from the `resolutions` global projection (P2-F76), never from `s`, which
+   * is `perStream` and so never gets a version-bump fold over a store from before this existed.
+   */
+  resolutions?: Record<string, Record<string, "pass" | "fail">>;
+  /**
    * A person's `retry` of a block (P2-R3d M1): a merge's statistics the log records as `unknown`
    * are read again for this decision, from this process's description of the change made while
    * preparing it. That is the person's ask to read them again; any other decision reads what the

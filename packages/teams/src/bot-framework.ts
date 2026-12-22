@@ -12,6 +12,14 @@ const serviceHosts = new Set([
 const botFrameworkIssuer = "https://api.botframework.com";
 const governmentIssuer = "https://api.botframework.us";
 
+/**
+ * The Bot Connector signs the activity's service URL into a claim named `serviceurl`, all
+ * lowercase. Claim names are case-sensitive, and the Bot Framework SDKs read exactly this name
+ * (`AuthenticationConstants.ServiceUrlClaim` in botbuilder-js, `SERVICE_URL_CLAIM` in
+ * botbuilder-python). `serviceUrl` is the activity's property, not the claim.
+ */
+const serviceUrlClaim = "serviceurl";
+
 export const guidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 function microsoftIssuer(issuer: string): boolean {
@@ -62,10 +70,10 @@ export function createBotFrameworkVerifier(
         issuer,
         audience: appId,
         algorithms: ["RS256"],
-        requiredClaims: ["exp", "nbf", "serviceUrl"],
+        requiredClaims: ["exp", "nbf", serviceUrlClaim],
         currentDate: new Date(now()),
       });
-      return payload.aud === appId && payload.serviceUrl === serviceUrl;
+      return payload.aud === appId && payload[serviceUrlClaim] === serviceUrl;
     } catch {
       return false;
     }

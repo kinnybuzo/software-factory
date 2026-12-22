@@ -165,6 +165,10 @@ export interface RegistryOptions {
    * What to do when a run sets `maxUsd` and a requested model has no price in `prices`:
    * - `"refuse"` (default): refuse the request with a budget error (402).
    * - `"allow"`: fail open on dollars for that model while keeping `maxTokens` and `maxRequests`.
+   *
+   * Note: unpriced models on local / self-hosted providers (`ollama`, `openai-compatible`)
+   * default to $0 in `priceFor`, so they do not fail `maxUsd` checks unless an explicit
+   * non-zero price is configured.
    */
   unpricedModel?: "refuse" | "allow";
   /** Called once per distinct unpriced model when `unpricedModel: "allow"` skips dollar checks. */

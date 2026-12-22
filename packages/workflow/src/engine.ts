@@ -78,6 +78,7 @@ import {
   type PreflightJob,
   type PreflightOptions,
 } from "./preflight.ts";
+import { RESOLUTIONS, resolutionsOf } from "./resolutions.ts";
 import { executionArtifacts, restrictedRecorder } from "./restricted-recorder.ts";
 import {
   createChildren,
@@ -116,6 +117,7 @@ function branchArtifact(view: RunView, hash: string): ArtifactRecord | undefined
 
 export * from "./budget-book.ts";
 export * from "./preflight.ts";
+export * from "./resolutions.ts";
 
 export type WorkflowEngineOptions = {
   modelWithdrawal?: ModelWithdrawalOptions;
@@ -762,6 +764,7 @@ export function workflowEngine(options: WorkflowEngineOptions) {
       await prepare(runId);
       const views = (await core.projections(runStream(runId))) as Record<string, unknown>;
       const policy = deps.teamPolicy ? (deps.teamPolicy.view(views) ?? { version: 0 }) : undefined;
+      const resolutions = resolutionsOf(views[RESOLUTIONS], runId);
       return decideRun(
         body,
         views.run as RunView | null,
@@ -775,6 +778,7 @@ export function workflowEngine(options: WorkflowEngineOptions) {
           ...(policy ? { teamPolicy: policy } : {}),
           book: budgetBookOf(views[BUDGET_BOOK]),
           ...(correlationId === undefined ? {} : { correlationId }),
+          ...(resolutions ? { resolutions } : {}),
         },
       );
     },

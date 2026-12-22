@@ -90,6 +90,16 @@ describe("deploy/runner/docker-compose.yml", () => {
     expect(compose.volumes).toHaveProperty("runner-workspaces");
   });
 
+  it("puts the runner on its own bridge for the documented egress rules", () => {
+    expect(runner.networks).toEqual(["runner"]);
+    expect(compose.networks.runner.driver).toBe("bridge");
+    expect(compose.networks.runner.enable_ipv6).toBe(false);
+    expect(compose.networks.runner.driver_opts["com.docker.network.bridge.name"]).toBe(
+      "sf-runner0",
+    );
+    expect(read("deploy/runner/sandboxes/README.md")).toContain("-i sf-runner0 -j DROP");
+  });
+
   it("embeds no secrets", () => {
     expect(read("deploy/runner/docker-compose.yml")).not.toMatch(SECRET_PATTERN);
   });
@@ -127,5 +137,34 @@ describe("deploy/runner/kubernetes/deployment.yaml", () => {
     expect(container.resources.limits).toBeDefined();
     const workspaces = pod.volumes.find((v: { name: string }) => v.name === "workspaces");
     expect(workspaces.emptyDir).toBeDefined();
+  });
+
+  it("ships a default-deny NetworkPolicy that allows only DNS and FACTORY_URL", () => {
+    const policy = docs.find((d) => d.kind === "NetworkPolicy");
+    expect(policy).toBeDefined();
+    expect(policy.spec.podSelector.matchLabels).toEqual(deployment.spec.template.metadata.labels);
+    expect(policy.spec.policyTypes).toEqual(expect.arrayContaining(["Ingress", "Egress"]));
+    expect(policy.spec.ingress).toEqual([]);
+    // Exact match: an empty peer, empty selector or missing `ports` would allow everything.
+    expect(policy.spec.egress).toEqual([
+      {
+        to: [
+          {
+            namespaceSelector: { matchLabels: { "kubernetes.io/metadata.name": "kube-system" } },
+            podSelector: { matchLabels: { "k8s-app": "kube-dns" } },
+          },
+        ],
+        ports: [
+          { protocol: "UDP", port: 53 },
+          { protocol: "TCP", port: 53 },
+        ],
+      },
+      { to: [{ ipBlock: { cidr: "203.0.113.10/32" } }], ports: [{ protocol: "TCP", port: 443 }] },
+    ]);
+  });
+
+  it("creates the NetworkPolicy before the Deployment", () => {
+    const kinds = docs.map((d) => d.kind);
+    expect(kinds.indexOf("NetworkPolicy")).toBeLessThan(kinds.indexOf("Deployment"));
   });
 });

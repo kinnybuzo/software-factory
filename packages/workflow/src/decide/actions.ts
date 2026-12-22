@@ -35,7 +35,7 @@ import { OUTCOME_UNKNOWN, retryEffect } from "./effects.ts";
 import { cancelBranches } from "./fanout.ts";
 import { enforcementOf, gatesOf, passFailed, reconsider, startPassAgain } from "./gates.ts";
 import { keepPicked, pickOf } from "./integration.ts";
-import { requestRevert } from "./live-effects.ts";
+import { foreignMerge, requestRevert } from "./live-effects.ts";
 import { retryPaths } from "./path-reservations.ts";
 import { guideLive, releaseLease } from "./session.ts";
 import { startRun, unmetDependency, waitsOnDependency } from "./spawn.ts";
@@ -358,6 +358,8 @@ export function act(
       if (action.reason.trim().length < 10)
         refuse("reason_required", "A revert needs a reason of at least 10 characters.");
       if (!s.merged) refuse("not_applicable", "Nothing this run merged can be reverted.");
+      const forge = foreignMerge(s);
+      if (forge) refuse("not_applicable", `Reverting a ${forge} merge isn't supported yet.`);
       if (s.effects[revertKeyOf(s.runId)])
         refuse("already_decided", "A revert was already requested.");
       if (m.deps.effectors.requiresApproval("github.revert") === undefined)

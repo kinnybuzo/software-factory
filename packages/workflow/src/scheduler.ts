@@ -62,7 +62,7 @@ import type {
   IntegrationResult,
   Result,
 } from "./contract.ts";
-import { changeStats, pullNumberOf, recordableStats } from "./decide.ts";
+import { changeStats, recordableStats } from "./decide.ts";
 import {
   createDispatcher,
   type DispatcherOptions,
@@ -80,7 +80,9 @@ import {
   isIntegrateJob,
   passGatesOf,
 } from "./fanout.ts";
+import { DEFAULT_OBSERVED_FORGE, effectForge } from "./forge-effects.ts";
 import type { ForgeObserver } from "./observe.ts";
+import { RESOLUTIONS, resolutionsOf } from "./resolutions.ts";
 import {
   dispatchRestrictedPublication,
   type RestrictedPublication,
@@ -91,7 +93,9 @@ import {
   isIssueStatus,
   isReviewResponse,
   latestAppliedEffect,
+  mergeEffectOf,
   type PassRecord,
+  pullNumberFor,
   REVIEW_RESPONSE_BYTES,
   type RunView,
   revertKeyOf,
@@ -588,15 +592,27 @@ export function createScheduler(options: SchedulerOptions) {
 
   // ── After the merge ────────────────────────────────────────────────────────────────────────
 
+  /** The observer, for a change on `forge` only (#94): another forge's change has none. */
+  const observerFor = (effect: string | undefined) =>
+    effectForge(effect) === (options.observer?.forge ?? DEFAULT_OBSERVED_FORGE)
+      ? options.observer
+      : undefined;
+
   /** The revert watch's search, when its window closed (the outbox delivers it). */
   async function searchForRevert(job: ObserveJob): Promise<Json> {
     const v = await engine.prepare(job.runId);
     const merged = v?.merged;
     if (!v || !merged || !v.revertWatch) return { ok: true, found: null };
-    if (!options.observer)
+    const observer = observerFor(mergeEffectOf(v)?.effect);
+    if (!observer)
       return {
         ok: false,
-        error: { code: "no_observer", message: "no forge observer is configured" },
+        error: {
+          code: "no_observer",
+          message: options.observer
+            ? "the forge observer doesn't read the forge this change landed on"
+            : "no forge observer is configured",
+        },
         retryable: false,
       };
     const change = gitChangeOf(v, merged.changeHash) ?? gitChangeOf(v);
@@ -607,8 +623,8 @@ export function createScheduler(options: SchedulerOptions) {
         error: { code: "no_repo", message: "the run names no repository" },
         retryable: false,
       };
-    const number = merged.number ?? pullNumberOf(v);
-    const found = await options.observer
+    const number = merged.number ?? pullNumberFor(v, mergeEffectOf(v)?.effect);
+    const found = await observer
       .findRevert(
         {
           repo,
@@ -654,10 +670,12 @@ export function createScheduler(options: SchedulerOptions) {
       const key = cur.key;
       const fx = v.effects[key];
       const change = gitChangeOf(v, fx?.artifactHash);
-      const number = cur.queued.number ?? pullNumberOf(v);
-      if (!observer || !change || number === undefined) return false;
+      const number = cur.queued.number ?? pullNumberFor(v, fx?.effect);
+      // A queued merge on another forge waits for its deadline, as with no observer (#94).
+      const reader = observerFor(fx?.effect);
+      if (!reader || !change || number === undefined) return false;
       return look(`merge:${key}`, async () => {
-        const r = await observer.pullRequest(
+        const r = await reader.pullRequest(
           { repo: change.git.repo, number, headSha: change.git.headSha },
           signal,
         );
@@ -686,6 +704,11 @@ export function createScheduler(options: SchedulerOptions) {
       const pass = v.passes[cur.passId];
       const config = engine.config(v.configDigest);
       const merged = v.merged;
+      const landedOn = merged ? effectForge(mergeEffectOf(v)?.effect) : undefined;
+      const foreign =
+        observer !== undefined &&
+        landedOn !== undefined &&
+        landedOn !== (observer.forge ?? DEFAULT_OBSERVED_FORGE);
       const applied = merged ? undefined : latestAppliedEffect(v);
       const change = gitChangeOf(v, merged?.changeHash) ?? gitChangeOf(v);
       const window = v.timers[windowTimerOf(cur.passId)];
@@ -703,12 +726,14 @@ export function createScheduler(options: SchedulerOptions) {
           });
         did =
           look(`live:${cur.passId}:${gate}`, async () => {
-            if (!observer || !spec || (!applied && !(merged && change))) {
+            if (!observer || foreign || !spec || (!applied && !(merged && change))) {
               await record(
                 "error",
                 !observer
                   ? "No forge observer is configured, so the checks after the merge can't be read."
-                  : `${gate} can't be checked: the run has no merged change or gate definition.`,
+                  : foreign
+                    ? `${gate} can't be checked: the change landed on ${landedOn}, which the forge observer doesn't read.`
+                    : `${gate} can't be checked: the run has no merged change or gate definition.`,
               );
               return;
             }
@@ -738,9 +763,10 @@ export function createScheduler(options: SchedulerOptions) {
       const fx = v.effects[key];
       const number = fx?.status === "succeeded" ? fx.result?.number : undefined;
       const repo = gitChangeOf(v)?.git.repo ?? v.workItem.repo;
-      if (!observer || typeof number !== "number" || !repo) return false;
+      const reader = observerFor(fx?.effect);
+      if (!reader || typeof number !== "number" || !repo) return false;
       return look(`revert:${v.runId}`, async () => {
-        const r = await observer.pullRequest({ repo, number }, signal);
+        const r = await reader.pullRequest({ repo, number }, signal);
         if (!r.ok || r.value.state === "open") return;
         await engine.handle({
           key: `observed:${key}:${r.value.state}`,
@@ -761,8 +787,54 @@ export function createScheduler(options: SchedulerOptions) {
    * second evaluation under the same pass id. A failed pass's detailed feedback went with the
    * worker, so the agent is told which gates failed.
    */
-  function settlePass(v: RunView, pass: PassRecord) {
-    const outcome = pass.outcome as NonNullable<PassRecord["outcome"]>;
+  async function settlePass(v: RunView, pass: PassRecord) {
+    const recorded = pass.outcome as NonNullable<PassRecord["outcome"]>;
+    const config = engine.config(v.configDigest);
+    const gates = [
+      ...new Set([
+        ...(pass.gates ?? []),
+        ...(config ? passGatesOf(config.definition.spec.stages, pass.stage) : []),
+      ]),
+    ];
+    const waived = new Set<string>();
+    for (const p of Object.values(v.passes)) {
+      if (p.artifactHash !== pass.artifactHash) continue;
+      for (const [g, r] of Object.entries(p.results)) if (r.result === "waived") waived.add(g);
+    }
+    const views = (await core.projections(runStream(v.runId))) as Record<string, unknown>;
+    const resMap = resolutionsOf(views[RESOLUTIONS], v.runId);
+    const byGate =
+      resMap && Object.hasOwn(resMap, pass.artifactHash) ? resMap[pass.artifactHash] : undefined;
+    const cleared = (
+      gate: string,
+      r: PassRecord["results"][string] | undefined,
+      enforcement: string,
+    ) => {
+      if (enforcement !== "soft_mandatory" && enforcement !== "hard_mandatory") return true;
+      if (r === undefined) return false;
+      if (r.result === "pass") return true;
+      if (
+        r.result === "inconclusive" &&
+        byGate !== undefined &&
+        Object.hasOwn(byGate, gate) &&
+        byGate[gate] === "pass"
+      )
+        return true;
+      // A waiver clears only a soft_mandatory gate, never a hard_mandatory one (gates engine).
+      return enforcement === "soft_mandatory" && (r.result === "waived" || waived.has(gate));
+    };
+    const mismatch =
+      recorded === "satisfied" &&
+      (gates.some(
+        (g) =>
+          !cleared(
+            g,
+            pass.results[g],
+            pass.results[g]?.enforcement ?? config?.gates[g]?.enforcement ?? "hard_mandatory",
+          ),
+      ) ||
+        Object.entries(pass.results).some(([g, r]) => !cleared(g, r, r.enforcement)));
+    const outcome = mismatch ? "error" : recorded;
     const done = (async () => {
       let feedback: string | undefined;
       if (outcome === "failed") {
@@ -795,7 +867,7 @@ export function createScheduler(options: SchedulerOptions) {
     return true;
   }
 
-  function startPass(v: RunView, passId: string) {
+  async function startPass(v: RunView, passId: string) {
     const pass = v.passes[passId];
     if (pass?.outcome !== undefined) return settlePass(v, pass);
     const config = engine.config(v.configDigest);
@@ -966,13 +1038,13 @@ export function createScheduler(options: SchedulerOptions) {
         // Each branch's gates run once it submitted; its attempts are claimed like any other.
         for (const b of v.fanout?.branches ?? []) {
           if (b.phase !== "gates" || b.passId === undefined || passes.has(b.passId)) continue;
-          if (startPass(v, b.passId)) did = true;
+          if (await startPass(v, b.passId)) did = true;
         }
         continue;
       }
       if (cur.kind === "gates") {
         if (passes.has(cur.passId)) continue;
-        if (startPass(v, cur.passId)) did = true;
+        if (await startPass(v, cur.passId)) did = true;
       } else if (cur.kind === "approval" && cur.approvalId === undefined) {
         if (await openApproval(v, cur.stage)) did = true;
       } else if (observeRun(v)) did = true;

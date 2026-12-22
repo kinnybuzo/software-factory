@@ -60,7 +60,8 @@ func match(r *http.Request) route {
 	}
 	switch parts[1] {
 	case "model":
-		if parts[2] == "anthropic" || parts[2] == "openai" || parts[2] == "gemini" {
+		if parts[2] == "anthropic" || parts[2] == "openai" || parts[2] == "gemini" ||
+			parts[2] == "ollama" || parts[2] == "openai-compatible" {
 			return model
 		}
 	case "git":

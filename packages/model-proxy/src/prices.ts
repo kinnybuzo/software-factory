@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { Price, Provider, Usage } from "./types.ts";
+import { isLocalProvider, type Price, type Provider, type Usage } from "./types.ts";
 
 /** Price in USD per million tokens for one model id or `vendor/prefix*` pattern. */
 export interface ModelPrice {
@@ -16,6 +16,9 @@ export interface ModelPrice {
  * or `"*"`) to USD per million tokens.
  */
 export type PriceTable = Readonly<Record<string, ModelPrice>>;
+
+/** Default $0 price applied to unpriced models on local / self-hosted providers. */
+export const ZERO_PRICE: ModelPrice = Object.freeze({ inputPerMTok: 0, outputPerMTok: 0 });
 
 /** Either a unified `PriceTable` or the legacy `Record<string, Price>` shape. */
 export type PriceInput = Readonly<Record<string, ModelPrice | Price>>;
@@ -450,6 +453,10 @@ function uniqueVendorWildcard(prices: PriceInput, bareModel: string): ModelPrice
  * 6. Longest bare prefix wildcard (no `/`) matching the bare model id (e.g. `claude-sonnet-*`).
  * 7. When `model` has no `/` and `provider` is unknown, a unique longest `vendor/prefix*` match
  *    with a non-empty model prefix.
+ * 8. Catch-all `*` entry, if present in `prices`.
+ * 9. If no explicit entry matched and the model belongs to a local / self-hosted provider
+ *    (`ollama` or `openai-compatible`), returns `ZERO_PRICE` ($0/MTok) so workflows with
+ *    `max_cost_usd` do not fail on unpriced local models. Explicit entries in `prices` still win.
  */
 export function priceFor(
   prices: PriceInput,
@@ -516,6 +523,11 @@ export function priceFor(
   if (Object.hasOwn(prices, "*")) {
     const catchAll = prices["*"];
     if (catchAll) return normalizePrice(catchAll);
+  }
+
+  const effectiveProvider = provider ?? (hasSlash ? trimmed.slice(0, slash) : undefined);
+  if (isLocalProvider(effectiveProvider)) {
+    return ZERO_PRICE;
   }
 
   return undefined;

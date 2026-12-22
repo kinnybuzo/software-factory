@@ -19,6 +19,7 @@ This directory is laid out like a repo's `.factory/` directory (architecture pla
 | `gates/*.yaml` | `Gate` | Reusable gate definitions |
 | `gates/semgrep.yaml` | `Gate` | Offline static analysis: a `command` gate running Semgrep with rules baked into the verifier image |
 | `gates/trivy.yaml` | `Gate` | Offline vulnerability and secret scan: a `command` gate running Trivy with its database baked into the verifier image |
+| `gates/license_check.yaml` | `Gate` | Offline dependency license check: a `command` gate running cargo-deny with its allowlist baked into the verifier image |
 | `approvals/*.yaml` | `ApprovalPolicy` | A reusable approval policy |
 | `profiles/*.yaml` | `TaskProfile` | `bugfix-small` is the one from §5.7 |
 | `runners/*.yaml` | `Runner` | `bench` is the measurement runner from §4.1; `factory-ci` (Bun and Node, built from `action/runner/Dockerfile`) verifies this repository |

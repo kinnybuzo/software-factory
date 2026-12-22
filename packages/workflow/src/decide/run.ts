@@ -144,6 +144,7 @@ export function decideRun(
     reviews?: ReviewRecord[];
     teamPolicy?: TeamPolicyView;
     book?: BudgetBook;
+    resolutions?: Record<string, Record<string, "pass" | "fail">>;
     /** The key of the command being decided (P2-40b): a live guidance's id is made from it. */
     key?: string;
     correlationId?: string;
@@ -198,6 +199,7 @@ export function decideRun(
         : deps.approvals,
     ...(extra.teamPolicy ? { teamPolicy: extra.teamPolicy } : {}),
     ...(extra.book ? { book: extra.book } : {}),
+    ...(extra.resolutions ? { resolutions: extra.resolutions } : {}),
     ...(extra.key === undefined ? {} : { key: extra.key }),
     ...(extra.correlationId === undefined ? {} : { correlationId: extra.correlationId }),
     ...(extra.leases === undefined ? {} : { leases: extra.leases }),

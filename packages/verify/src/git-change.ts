@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import type { WorkItem } from "@agentrail/contracts";
 import type { Change, ChangeAuthor, ChangeFile, ChangeReader } from "@agentrail/gates";
 import type { ChangeStats, GitChange, Result } from "@agentrail/workflow";
+import { readBlobs } from "./git-blobs.ts";
 import { isolatedGitEnv } from "./git-env.ts";
 import type { GitAuth } from "./git-tree.ts";
 
@@ -30,6 +31,9 @@ const GIT_SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const SLUG = /^[\w.-]+\/[\w.-]+$/;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_OUTPUT = 256 * 1024 * 1024;
+/** Most bytes of changed files read ahead in one batch; the rest are read when asked for. */
+const PREFETCH_BYTES = 16 * 1024 * 1024;
+const BLOB = /^([a-f0-9]{40}|[a-f0-9]{64}) blob (\d+)$/;
 /** How long `stats` may take when its caller gives no signal. */
 const STATS_TIMEOUT_MS = 120_000;
 
@@ -252,7 +256,14 @@ export function gitChangeSource(options: GitChangeSourceOptions): ChangeSource {
   }
 
   async function files(change: GitChange, signal?: AbortSignal): Promise<ChangeFile[]> {
-    const gitDir = await objects(change.repo, [change.baseSha, change.headSha], signal);
+    return diff(
+      await objects(change.repo, [change.baseSha, change.headSha], signal),
+      change,
+      signal,
+    );
+  }
+
+  async function diff(gitDir: string, change: GitChange, signal?: AbortSignal) {
     const { stdout } = await git(
       [
         "-C",
@@ -291,8 +302,8 @@ export function gitChangeSource(options: GitChangeSourceOptions): ChangeSource {
       let list: ChangeFile[];
       let gitDir: string;
       try {
-        list = await files(g, signal);
         gitDir = await objects(g.repo, [g.baseSha, g.headSha], signal);
+        list = await diff(gitDir, g, signal);
       } catch (error) {
         signal.throwIfAborted();
         // Git's messages can echo the URL or headers; say only what failed.
@@ -324,6 +335,44 @@ export function gitChangeSource(options: GitChangeSourceOptions): ChangeSource {
       };
       let patch: string | undefined;
       const cache = new Map<string, Uint8Array | null>();
+      // The paths the change touches at each revision. Gates read these in bulk (the secret scan
+      // reads every added or modified file), so the first read fetches them all at once (#263).
+      const changed = {
+        base: new Set(
+          list.filter((f) => f.status !== "added").map((f) => f.previousPath ?? f.path),
+        ),
+        head: new Set(list.filter((f) => f.status !== "removed").map((f) => f.path)),
+      };
+      const prefetched: { base?: Promise<void>; head?: Promise<void> } = {};
+      /** Reads the changed files at `rev` into the cache: two git processes, not two per file. */
+      async function prefetch(rev: "base" | "head") {
+        const sha = rev === "head" ? g.headSha : g.baseSha;
+        // Standard input names one object per line, and git drops a carriage return that ends
+        // one: `<sha>:foo\r` would be answered with `foo`. Such a path is read on its own.
+        const paths = [...changed[rev]].filter((p) => safeRelative(p) && !/[\r\n]/.test(p));
+        const env = isolatedGitEnv(await home());
+        const checking = run("git", ["-C", gitDir, "cat-file", "--batch-check"], {
+          env,
+          maxBuffer: MAX_OUTPUT,
+          signal,
+        });
+        checking.child.stdin?.on("error", () => {});
+        checking.child.stdin?.end(paths.map((p) => `${sha}:${p}\n`).join(""));
+        const lines = (await checking).stdout.split("\n");
+        const wanted: { path: string; oid: string; size: number }[] = [];
+        let total = 0;
+        for (const [i, path] of paths.entries()) {
+          // Anything but a blob that fits (missing, a directory, too large) is read when asked for.
+          const blob = BLOB.exec(lines[i] ?? "");
+          const size = Number(blob?.[2]);
+          if (!blob || size > MAX_FILE_BYTES || total + size > PREFETCH_BYTES) continue;
+          total += size;
+          wanted.push({ path, oid: blob[1] as string, size });
+        }
+        const blobs = await readBlobs(gitDir, wanted, { env, signal });
+        for (const [i, { path }] of wanted.entries())
+          cache.set(`${rev}/${path}`, Uint8Array.from(blobs[i] as Buffer));
+      }
       const reader: ChangeReader = {
         async patch() {
           if (patch !== undefined) return patch;
@@ -338,6 +387,12 @@ export function gitChangeSource(options: GitChangeSourceOptions): ChangeSource {
           if (!safeRelative(path)) throw new Error("Invalid repository path");
           const key = `${rev}/${path}`;
           if (cache.has(key)) return cache.get(key)?.slice() ?? null;
+          if (changed[rev].has(path)) {
+            // A failed batch caches nothing: the read below then fails or succeeds on its own.
+            prefetched[rev] ??= prefetch(rev).catch(() => {});
+            await prefetched[rev];
+            if (cache.has(key)) return cache.get(key)?.slice() ?? null;
+          }
           const sha = rev === "head" ? g.headSha : g.baseSha;
           let bytes: Uint8Array | null = null;
           const listed = await git(

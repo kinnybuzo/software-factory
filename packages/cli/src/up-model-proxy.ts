@@ -156,7 +156,13 @@ export const ledgerMarker = (leaseFile: string) => `${leaseFile}.created`;
 
 const isCount = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0;
 const isName = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-const PROVIDERS: readonly string[] = ["anthropic", "openai", "gemini"];
+const PROVIDERS: readonly string[] = [
+  "anthropic",
+  "openai",
+  "gemini",
+  "ollama",
+  "openai-compatible",
+];
 
 /** What is wrong with a run's account in the ledger, if anything. */
 function accountProblem(value: unknown): string | undefined {
@@ -623,7 +629,9 @@ export async function startModelProxy(options: ModelProxyOptions): Promise<Model
   /** Where checks read a run's limits: the dispatcher's source, once it is given (`leaseTokens`). */
   let source: LeaseTokenSource | undefined;
   const guard = createSecretGuard();
-  for (const upstream of Object.values(upstreams)) guard.addCredential(upstream.apiKey);
+  for (const upstream of Object.values(upstreams)) {
+    if (upstream.apiKey) guard.addCredential(upstream.apiKey);
+  }
   let enterLane: EnterCredentialLane | undefined;
   const modelHandler = createModelProxy({
     upstreams,

@@ -53,6 +53,40 @@ const image = process.env.SF_P2_41_PREVIEW_IMAGE;
   90_000,
 );
 
+(image ? it : it.skip)(
+  "runs the Docker Desktop preview gateway as non-root on a volume it can share",
+  async () => {
+    if (!image) throw new Error("missing cached runner image");
+    const { prepareDockerPreview } = await import("@agentrail/sandbox/preview");
+    const docker = promisify(execFile);
+    const name = `sf-p2-133-preview-${process.pid}`;
+    const preview = await prepareDockerPreview({
+      name,
+      ports: [38101],
+      desktop: true,
+      seconds: 60,
+      labels: {},
+      gatewayImage: image,
+      remove: async (container) => void (await docker("docker", ["rm", "--force", container])),
+      removeVolume: async (volume) =>
+        void (await docker("docker", ["volume", "rm", "--force", volume])),
+    });
+    try {
+      const { stdout } = await docker("docker", [
+        "exec",
+        name,
+        "node",
+        "-e",
+        'const s = require("node:fs").statSync("/preview"); console.log(process.getuid(), s.uid, (s.mode & 0o7777).toString(8))',
+      ]);
+      expect(stdout.trim()).toBe("65532 65532 1777");
+    } finally {
+      await preview.close();
+    }
+  },
+  90_000,
+);
+
 it("only interprets a Linux preview PID inside its owner's namespace", async () => {
   const { previewOwnerPid } = await import("@agentrail/sandbox/preview");
   const owner = "1234567890abcdef";

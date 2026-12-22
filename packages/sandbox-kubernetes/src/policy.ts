@@ -57,8 +57,13 @@ export function workloadPod(t: PoolTemplate, name: string, pvc: string) {
     allowPrivilegeEscalation: false,
     privileged: false,
     runAsNonRoot: true,
+    runAsUser: 65532,
+    runAsGroup: 65532,
+    readOnlyRootFilesystem: true,
     capabilities: { drop: ["ALL"] },
   };
+  // The read-only root filesystem leaves the writable layer empty; this bounds the rest.
+  const resources = { limits: { cpu: "1", memory: "512Mi", "ephemeral-storage": "1Gi" } };
   return {
     apiVersion: "v1",
     kind: "Pod",
@@ -72,21 +77,27 @@ export function workloadPod(t: PoolTemplate, name: string, pvc: string) {
       hostPID: false,
       hostIPC: false,
       shareProcessNamespace: false,
-      volumes: [{ name: "workspace", persistentVolumeClaim: { claimName: pvc } }],
+      volumes: [
+        { name: "workspace", persistentVolumeClaim: { claimName: pvc } },
+        { name: "tmp", emptyDir: { sizeLimit: "512Mi" } },
+      ],
       containers: [
         {
           name: "workload",
           image: t.image,
-          resources: { limits: { cpu: "1", memory: "512Mi" } },
+          resources,
           securityContext,
-          volumeMounts: [{ name: "workspace", mountPath: "/workspace" }],
+          volumeMounts: [
+            { name: "workspace", mountPath: "/workspace" },
+            { name: "tmp", mountPath: "/tmp" },
+          ],
         },
         ...(t.forwarderImage
           ? [
               {
                 name: "byte-forwarder",
                 image: t.forwarderImage,
-                resources: { limits: { cpu: "1", memory: "512Mi" } },
+                resources,
                 securityContext,
                 args: [t.relayIp, String(t.relayPort)],
               },
@@ -141,17 +152,17 @@ export function admissionPolicy(t: PoolTemplate) {
     ]),
     "object.spec.containers.all(c, !has(c.ports) || size(c.ports) == 0)",
     "object.spec.containers.all(c, !has(c.securityContext.procMount) || c.securityContext.procMount == 'Default')",
-    "object.spec.containers.all(c, has(c.resources) && has(c.resources.limits) && 'cpu' in c.resources.limits && 'memory' in c.resources.limits)",
+    "object.spec.containers.all(c, has(c.resources) && has(c.resources.limits) && 'cpu' in c.resources.limits && 'memory' in c.resources.limits && 'ephemeral-storage' in c.resources.limits)",
     ...["hostNetwork", "hostPID", "hostIPC", "shareProcessNamespace"].map(
       (k) => `!has(object.spec.${k}) || !object.spec.${k}`,
     ),
     ...["initContainers", "ephemeralContainers", "imagePullSecrets"].map(
       (k) => `!has(object.spec.${k}) || size(object.spec.${k}) == 0`,
     ),
-    "has(object.spec.volumes) && size(object.spec.volumes) == 1 && object.spec.volumes.all(v, v.name == 'workspace' && has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == object.metadata.name + '-workspace')",
+    "has(object.spec.volumes) && size(object.spec.volumes) == 2 && object.spec.volumes.exists(v, v.name == 'workspace') && object.spec.volumes.all(v, (v.name == 'workspace' && has(v.persistentVolumeClaim) && v.persistentVolumeClaim.claimName == object.metadata.name + '-workspace') || (v.name == 'tmp' && has(v.emptyDir) && has(v.emptyDir.sizeLimit)))",
     `object.spec.containers.exists(c, c.name == 'workload') && object.spec.containers.all(c, (c.name == 'workload' && c.image == ${workload} && !has(c.args))${forwarder})`,
     "object.spec.enableServiceLinks == false && object.spec.containers.all(c, !has(c.command) && !has(c.lifecycle))",
-    "object.spec.containers.all(c, !has(c.env) && !has(c.envFrom) && !has(c.volumeDevices) && has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && (!has(c.securityContext.privileged) || !c.securityContext.privileged) && c.securityContext.runAsNonRoot == true && 'ALL' in c.securityContext.capabilities.drop && !has(c.securityContext.capabilities.add))",
+    "object.spec.containers.all(c, !has(c.env) && !has(c.envFrom) && !has(c.volumeDevices) && has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation && (!has(c.securityContext.privileged) || !c.securityContext.privileged) && c.securityContext.runAsNonRoot == true && has(c.securityContext.runAsUser) && c.securityContext.runAsUser > 0 && has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem && 'ALL' in c.securityContext.capabilities.drop && !has(c.securityContext.capabilities.add))",
   ];
   return {
     apiVersion: "admissionregistration.k8s.io/v1",

@@ -1,4 +1,5 @@
 import { fencedHumanFallback, type LoopCompletedPayload } from "@agentrail/contracts";
+import { DEFAULT_OBSERVED_FORGE, effectForge, isForgeEffect } from "./forge-effects.ts";
 import { iterationPath } from "./loop.ts";
 import { type ActiveLoop, foldLoop } from "./loop-state.ts";
 import { foldWait, type WaitJournal } from "./wait.ts";
@@ -600,6 +601,8 @@ export type MergedChange = {
   /** The pull request. */
   number?: number;
   url?: string;
+  /** The merge effect that landed it, when known: the one `mergeEffectOf` names (#94). */
+  effectKey?: string;
 };
 
 /** The idempotency key of a run's revert: a person's `revert` and a rollback share it. */
@@ -901,14 +904,26 @@ export function reduceRun(
     case "change.resolved": {
       const p = e.payload;
       s.closedReviewHead = p.headSha;
-      if (p.resolution === "merged" && p.mergeSha !== undefined)
+      if (p.resolution === "merged" && p.mergeSha !== undefined) {
+        // The queue's verdict lands the merge the run is waiting on, whichever forge it is on,
+        // when it landed that merge's approved head: the verdict names no forge, so another
+        // change landing meanwhile (a GitHub pull request while a GitLab merge is queued) isn't
+        // bound to it. Its number too, so the revert watch reads this change, never another's.
+        const waiting = s.current.kind === "effect" && s.current.queued ? s.current : undefined;
+        const fx = waiting?.key === undefined ? undefined : s.effects[waiting.key];
+        const approved = s.versions.find((v) => v.hash === fx?.artifactHash)?.git?.commit;
+        const queued = approved !== undefined && approved === p.headSha ? waiting : undefined;
+        const number = queued?.queued?.number;
         s.merged = {
           sha: p.mergeSha,
           headSha: p.headSha,
           at: e.occurredAt,
           ...(p.artifactHash === undefined ? {} : { changeHash: p.artifactHash }),
           ...(p.url === undefined ? {} : { url: p.url }),
+          ...(number === undefined ? {} : { number }),
+          ...(queued?.key === undefined ? {} : { effectKey: queued.key }),
         };
+      }
       break;
     }
     case "change.reverted":
@@ -1259,6 +1274,9 @@ export function reduceRun(
       break;
     case "gate.pass_started": {
       const pass = s.passes[e.payload.passId];
+      // Only the gate names: `run` is `perStream`, so a field added here would make a store
+      // written before it disagree with `factory replay`'s refold. A pass's plan takes its
+      // enforcement from the run's pinned config (`configDigest`), which `enforcementOf` reads.
       if (pass) pass.gates = [...e.payload.gates];
       break;
     }
@@ -1487,7 +1505,7 @@ export function reduceRun(
         fx.succeededAt = e.occurredAt;
         if (e.payload.result !== undefined) fx.result = e.payload.result;
         if (e.payload.externalUrl !== undefined) fx.externalUrl = e.payload.externalUrl;
-        if (fx.effect === "github.merge_pull_request") merge(s, fx, e.occurredAt);
+        if (isForgeEffect(fx.effect, "merge_change")) merge(s, fx, e.occurredAt);
       }
       break;
     }
@@ -1779,6 +1797,7 @@ function merge(s: RunView, fx: EffectRecord, at: string) {
     ...(fx.artifactHash === undefined ? {} : { changeHash: fx.artifactHash }),
     ...(number === undefined ? {} : { number }),
     ...(url === undefined ? {} : { url }),
+    effectKey: fx.key,
   };
 }
 
@@ -1843,11 +1862,19 @@ export function isTerminal(view: RunView | null): boolean {
   return view !== null && TERMINAL.has(view.status);
 }
 
-/** The most recently opened pull request. A closed PR may have been replaced on a later attempt. */
-export function latestPull(view: RunView): { number: number; url?: string } | undefined {
+/**
+ * The most recently opened pull request on `forge` (default GitHub). A closed PR may have been
+ * replaced on a later attempt. Its number is only meaningful on its own forge (#94): a GitLab
+ * merge request 100 is not GitHub pull request 100, so GitHub's readers never see it.
+ */
+export function latestPull(
+  view: RunView,
+  forge: string = DEFAULT_OBSERVED_FORGE,
+): { number: number; url?: string } | undefined {
   const result = Object.values(view.effects).findLast(
     (fx) =>
-      fx.effect === "github.open_pull_request" &&
+      isForgeEffect(fx.effect, "open_change") &&
+      effectForge(fx.effect) === forge &&
       fx.status === "succeeded" &&
       typeof fx.result?.number === "number",
   )?.result;
@@ -1856,6 +1883,39 @@ export function latestPull(view: RunView): { number: number; url?: string } | un
       number: result.number,
       ...(typeof result.url === "string" ? { url: result.url } : {}),
     };
+}
+
+/**
+ * The number of the pull request `effect` acts on: the latest one opened on that effect's own
+ * forge (#94). A merge on GitLab reads GitLab's merge request, never a GitHub pull request of a
+ * mixed-forge run; an effect on no known forge has none.
+ */
+export function pullNumberFor(view: RunView, effect: string | undefined): number | undefined {
+  const forge = effectForge(effect);
+  return forge === undefined ? undefined : latestPull(view, forge)?.number;
+}
+
+/**
+ * The merge effect that `merged` records: the one it names, else the one that landed
+ * `merged.sha` (two forges can land the same commit, so the name comes first), else the latest
+ * succeeded merge that landed, or GitHub's (a queued merge confirmed by the observer carries no
+ * landed commit; another forge's queued receipt that `merged` doesn't name never landed it). Its
+ * forge is the forge the change landed on (#94).
+ */
+export function mergeEffectOf(view: RunView): EffectRecord | undefined {
+  const merged = view.merged;
+  if (!merged) return undefined;
+  const named = merged.effectKey === undefined ? undefined : view.effects[merged.effectKey];
+  if (named && isForgeEffect(named.effect, "merge_change")) return named;
+  const merges = Object.values(view.effects).filter(
+    (fx) => isForgeEffect(fx.effect, "merge_change") && fx.status === "succeeded",
+  );
+  return (
+    merges.findLast((fx) => (fx.result?.mergeSha ?? fx.result?.sha) === merged.sha) ??
+    merges.findLast(
+      (fx) => fx.result?.status !== "queued" || effectForge(fx.effect) === DEFAULT_OBSERVED_FORGE,
+    )
+  );
 }
 
 /** Records that `stage` produced `hash` under `name` (`RunView.produced`). */

@@ -1,0 +1,53 @@
+# Offline dependency license check for Rust with cargo-deny. Any crate in the dependency graph
+# whose license isn't on the allowlist fails the gate.
+#
+# The verifier has no network, so the runner image must already contain cargo-deny, the allowlist
+# and the crates in Cargo.lock. Start from action/runner/Dockerfile.rust, uncomment its
+# `cargo fetch` step, and add to its `rust` stage (this is the x86_64 build):
+#
+#   ADD --checksum=sha256:f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c \
+#     https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
+#     /tmp/cargo-deny.tar.gz
+#   RUN tar -xzf /tmp/cargo-deny.tar.gz -C /usr/local/cargo/bin --strip-components=1 \
+#     --wildcards '*/cargo-deny'
+#
+# and to its final stage, before USER:
+#
+#   COPY --chmod=a+r deny.toml /opt/cargo-deny/deny.toml
+#
+# A minimal deny.toml:
+#
+#   [licenses]
+#   allow = ["Apache-2.0", "MIT"]
+#   include-dev = true               # dev-dependencies are skipped by default
+#   unused-allowed-license = "allow" # don't warn about allowed licenses no crate uses
+#
+# Your own crates are checked too, so give each one a `license` in its Cargo.toml.
+#
+# Declare that image in runners/<name>.yaml and add `runner: <name>` to the spec below. A change
+# that adds a crate the image doesn't have fails until the image is rebuilt.
+#
+# A change must not be able to approve its own licenses:
+# - The allowlist comes from the image, not the checkout. Build it from the base branch, and put
+#   exceptions for single crates there too.
+# - cargo-deny also reads exceptions from four files in the checkout, so the gate removes them
+#   from the verifier's throwaway checkout. Check the list again when you update cargo-deny.
+# - The gate runs `cargo-deny`, not `cargo deny`, which an alias in .cargo/config.toml can replace.
+# - A change can still vendor a crate and edit its license. Review vendored crates and
+#   .cargo/config.toml as you would any other code.
+apiVersion: factory/v1beta1
+kind: Gate
+metadata:
+  name: license_check
+  description: Dependency licenses, checked against an allowlist baked into the verifier image.
+spec:
+  kind: command
+  # --locked fails if Cargo.lock is missing or out of date. --workspace and --all-features check
+  # every crate and optional dependency, not only the default build.
+  run: >-
+    rm -f deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml
+    .config/deny.exceptions.toml &&
+    cargo-deny --offline --locked --workspace --all-features
+    --config /opt/cargo-deny/deny.toml check licenses
+  timeout: 5m
+  enforcement: hard_mandatory

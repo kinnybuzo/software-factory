@@ -1,4 +1,12 @@
-export type Provider = "anthropic" | "openai" | "gemini";
+export type Provider = "anthropic" | "openai" | "gemini" | "ollama" | "openai-compatible";
+
+/** Local / self-hosted providers whose unpriced models default to $0 cost and accept omitted API keys. */
+export type LocalProvider = "ollama" | "openai-compatible";
+
+/** Returns true when `provider` is a local / self-hosted provider (`ollama` or `openai-compatible`). */
+export function isLocalProvider(provider: string | undefined): provider is LocalProvider {
+  return provider === "ollama" || provider === "openai-compatible";
+}
 
 /** Limits for one run. Tokens count input, cache and output tokens together. */
 export interface Budget {

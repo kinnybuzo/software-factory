@@ -3,6 +3,8 @@
     {"method":"POST","path":"/model/gemini/v1beta/models/example:streamGenerateContent?alt=sse","target":"/gemini/v1beta/models/example:streamGenerateContent?alt=sse"},
     {"method":"POST","path":"/model/anthropic/v1/messages?beta=1","target":"/anthropic/v1/messages?beta=1"},
     {"method":"POST","path":"/model/openai/v1/chat/completions","target":"/openai/v1/chat/completions"},
+    {"method":"POST","path":"/model/ollama/v1/chat/completions","target":"/ollama/v1/chat/completions"},
+    {"method":"POST","path":"/model/openai-compatible/v1/chat/completions","target":"/openai-compatible/v1/chat/completions"},
     {"method":"GET","path":"/model/openai/","target":"/openai/"},
     {"method":"GET","path":"/git/s_1/test-secret/info/refs?service=git-upload-pack","target":"/s_1/test-secret/info/refs?service=git-upload-pack"},
     {"method":"GET","path":"/git/gs:run-1.implement:1/test-secret/info/refs?service=git-upload-pack","target":"/gs:run-1.implement:1/test-secret/info/refs?service=git-upload-pack"},

@@ -68,19 +68,31 @@ export function defaultHarnessModel(harness: string): string | undefined {
 }
 
 /**
- * OpenCode and Pi choose a provider per selector. Claude Code, Codex and Gemini CLI have fixed
- * routes. Gemini CLI carries no default model here: the vendor's own default is whatever the
- * installed CLI ships with, and naming one would pin a model this repository cannot check.
+ * OpenCode and Pi choose a provider per selector. Codex defaults to OpenAI and also accepts
+ * OpenAI-compatible local providers (`ollama`, `openai-compatible`). Claude Code and Gemini CLI
+ * have fixed routes. Gemini CLI carries no default model here: the vendor's own default is
+ * whatever the installed CLI ships with, and naming one would pin a model this repository cannot
+ * check.
  */
 export function harnessModelProvider(
   harness: string,
   selector?: string,
-): "anthropic" | "openai" | "gemini" | undefined {
+): "anthropic" | "openai" | "gemini" | "ollama" | "openai-compatible" | undefined {
   if (harness === "gemini") return "gemini";
+  if (harness === "codex") {
+    const vendor = selector?.includes("/") ? selector.split("/")[0] : undefined;
+    if (vendor === "ollama" || vendor === "openai-compatible") return vendor;
+    return "openai";
+  }
   const selectable = harness === "opencode" || harness === "pi";
   const model = selectable && selector?.includes("/") ? selector : defaultHarnessModel(harness);
   const vendor = model?.split("/")[0];
-  return vendor === "anthropic" || vendor === "openai" ? vendor : undefined;
+  return vendor === "anthropic" ||
+    vendor === "openai" ||
+    vendor === "ollama" ||
+    vendor === "openai-compatible"
+    ? vendor
+    : undefined;
 }
 
 /** agentgateway multiplexes all granted targets through one streamable HTTP endpoint. */

@@ -85,12 +85,25 @@ it("binds a fail-closed admission policy and rejects unsafe workloads and sideca
     changeContainer({ resources: undefined }),
     changeContainer({ resources: { limits: { cpu: "1" } } }),
     changeContainer({ resources: { limits: { memory: "512Mi" } } }),
+    changeContainer({ resources: { limits: { cpu: "1", memory: "512Mi" } } }),
+    ...[
+      { readOnlyRootFilesystem: false },
+      { readOnlyRootFilesystem: undefined },
+      { runAsUser: 0 },
+      { runAsUser: undefined },
+    ].map((fields) =>
+      changeContainer({ securityContext: { ...container.securityContext, ...fields } }),
+    ),
     { hostNetwork: true },
     { hostPID: true },
     { hostIPC: true },
     { shareProcessNamespace: true },
     { automountServiceAccountToken: true },
     { volumes: [{ name: "credentials", secret: { secretName: "upstream" } }] },
+    { volumes: good.spec.volumes.slice(0, 1) },
+    ...[{ emptyDir: {} }, { hostPath: { path: "/" } }].map((source) => ({
+      volumes: [good.spec.volumes[0], { name: "tmp", ...source }],
+    })),
     {
       containers: [
         ...good.spec.containers,
@@ -136,8 +149,15 @@ it("keeps the H1 relay canary outside the workspace, process environments, procf
   expect(workload.automountServiceAccountToken).toBe(false);
   expect(workload.volumes).toEqual([
     { name: "workspace", persistentVolumeClaim: { claimName: pod.pvc.metadata.name } },
+    { name: "tmp", emptyDir: { sizeLimit: "512Mi" } },
   ]);
   for (const container of workload.containers) {
+    expect(container.securityContext).toMatchObject({
+      readOnlyRootFilesystem: true,
+      runAsUser: 65532,
+      runAsGroup: 65532,
+    });
+    expect(container.resources.limits["ephemeral-storage"]).toBe("1Gi");
     expect(container).not.toHaveProperty("env");
     expect(container).not.toHaveProperty("envFrom");
     if (container.name === "byte-forwarder") expect(container).not.toHaveProperty("volumeMounts");

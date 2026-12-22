@@ -78,6 +78,11 @@ export type RevertSearch = {
 export type RevertFound = { sha: string; url?: string; by?: Principal };
 
 export interface ForgeObserver {
+  /**
+   * The forge it reads (default `github`). The scheduler gives it only changes that went to that
+   * forge (#94): a merge or a landing on another forge is treated as having no observer.
+   */
+  readonly forge?: string;
   pullRequest(query: PullRequestQuery, signal: AbortSignal): Promise<Result<PullState>>;
   liveCheck(request: LiveCheckRequest, signal: AbortSignal): Promise<Result<LiveCheckResult>>;
   /** The first commit that reverts the change, or null when there is none. */

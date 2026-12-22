@@ -26,6 +26,16 @@ services:
       - /home/runner:size=128m,uid=10001,gid=10001
     volumes:
       - runner-workspaces:/var/lib/agentrail/workspaces
+    networks:
+      - runner
+
+# A fixed bridge name for the egress firewall rules in sandboxes/README.md.
+networks:
+  runner:
+    driver: bridge
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: sf-runner0
 
 volumes:
   runner-workspaces:

@@ -17,7 +17,7 @@ import { budgetOf } from "./budget.ts";
 import { LEASE_LAPSED, type RunCommand } from "./commands.ts";
 import { type DecisionContext, emit, iso, refuse } from "./context.ts";
 import { beginBranches, branchIn, liveFanout } from "./fanout-state.ts";
-import { firstGate, gatesOf } from "./gates.ts";
+import { firstGate, gatesOf, mandatoryResultsCleared } from "./gates.ts";
 import { settleFanout } from "./integration.ts";
 import { stopLoopForBudget } from "./loop.ts";
 import { expireLease, releaseLease } from "./session.ts";
@@ -342,7 +342,7 @@ export function onBranchPass(
   if (!live || !b || !pass) return;
   const instance = branchStage(live.f, b);
   const metrics = metricsOf(pass.results, m.deps.contents.stats(pass.artifactHash));
-  if (cmd.outcome === "satisfied")
+  if (cmd.outcome === "satisfied" && mandatoryResultsCleared(m, pass))
     return completeBranch(m, instance, "candidate", { artifactHash: pass.artifactHash, metrics });
   const order = pass.gates ?? gatesOf(m, pass.stage);
   const gate =

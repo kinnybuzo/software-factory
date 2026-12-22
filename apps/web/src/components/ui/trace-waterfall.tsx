@@ -71,11 +71,17 @@ export type TraceWaterfallProps = {
 
 const dollars = (n: number) => `$${n === 0 ? "0" : n < 0.01 ? n.toFixed(4) : n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
 
-function ms(d: number): string {
-  if (d < 1000) return `${Math.round(d)}ms`;
-  if (d < 60_000) return `${(d / 1000).toFixed(d < 10_000 ? 1 : 0)}s`;
-  const m = Math.floor(d / 60_000);
-  return `${m}m ${Math.round((d % 60_000) / 1000)}s`;
+/**
+ * "850ms", "4.2s", "37s", "2m 5s". Each branch rounds to the precision it shows before choosing the
+ * unit, so 9.96s is "10s" and 119.6s is "2m 0s", never "10.0s" or "1m 60s".
+ */
+export function formatSpanDuration(d: number): string {
+  if (Math.round(d) < 1000) return `${Math.round(d)}ms`;
+  const tenths = Math.round(d / 100);
+  if (tenths < 100) return `${(tenths / 10).toFixed(1)}s`;
+  const s = Math.round(d / 1000);
+  if (s < 60) return `${s}s`;
+  return `${Math.floor(s / 60)}m ${s % 60}s`;
 }
 
 const tokens = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(n >= 10_000 ? 0 : 1)}k` : String(n));
@@ -255,7 +261,7 @@ export function TraceWaterfall({
           <dl className="ar-trw__sum">
             <div>
               <dt>Duration</dt>
-              <dd>{ms(Math.max(0, rootEnd - root.start))}</dd>
+              <dd>{formatSpanDuration(Math.max(0, rootEnd - root.start))}</dd>
             </div>
             {sum.tin + sum.tout > 0 && (
               <div>
@@ -278,7 +284,7 @@ export function TraceWaterfall({
           <span className="ar-trw__ticks">
             {axis.map((t, i) => (
               <span key={t} style={{ left: `${(i / 4) * 100}%` }}>
-                {ms(t)}
+                {formatSpanDuration(t)}
               </span>
             ))}
           </span>
@@ -334,7 +340,7 @@ export function TraceWaterfall({
                 <span className="ar-trw__lane">
                   <span className="ar-trw__bar" style={{ left: `${left}%`, width: `${Math.min(100 - left, width)}%` }} />
                   <span className="ar-trw__dur" style={{ left: `${Math.min(92, left + width)}%` }}>
-                    {ms(Math.max(0, end - span.start))}
+                    {formatSpanDuration(Math.max(0, end - span.start))}
                   </span>
                 </span>
               </div>
@@ -360,13 +366,13 @@ export function TraceWaterfall({
               <div>
                 <dt>Duration</dt>
                 <dd>
-                  {ms(Math.max(0, (open.end ?? now) - open.start))}
+                  {formatSpanDuration(Math.max(0, (open.end ?? now) - open.start))}
                   {open.status === "running" ? " so far" : ""}
                 </dd>
               </div>
               <div>
                 <dt>Started</dt>
-                <dd>+{ms(open.start)}</dd>
+                <dd>+{formatSpanDuration(open.start)}</dd>
               </div>
               {(open.tokensIn !== undefined || open.tokensOut !== undefined) && (
                 <div>

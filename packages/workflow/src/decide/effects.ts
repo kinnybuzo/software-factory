@@ -1,6 +1,7 @@
 import { type EffectStage, type ErrorInfo, validateRef } from "@agentrail/contracts";
 import { renderValue } from "../cel.ts";
 import type { EffectAmbiguityMs, EffectGuarantee, OutcomeUnknown } from "../contract.ts";
+import { isForgeEffect } from "../forge-effects.ts";
 import { loopOutput } from "../loop.ts";
 import {
   type ApprovalRecord,
@@ -184,7 +185,7 @@ export function effectStarted(m: DecisionContext, key: string) {
 const mergeChecksTimerPrefix = (key: string) => `${key}:retry:checks:`;
 
 export function mergeChecksWait(m: DecisionContext, fx: EffectRecord) {
-  if (fx.effect !== "github.merge_pull_request") return undefined;
+  if (!isForgeEffect(fx.effect, "merge_change")) return undefined;
   // Closed timers stay in the folded run, so a restart can recover the original start
   // and exclude these polls from the ordinary retry budget.
   const prefix = mergeChecksTimerPrefix(fx.key);
@@ -291,7 +292,7 @@ export function effectResult(
       ? { code: "invalid_result", message: "The effector returned a result JSON can't carry." }
       : r.error;
   const retryable = r?.retryable;
-  const checks = current && fx.effect === "github.merge_pull_request";
+  const checks = current && isForgeEffect(fx.effect, "merge_change");
   const pending = checks && retryable && error.code === "checks_pending";
   const wait = checks ? mergeChecksWait(m, fx) : undefined;
   const startedAt = wait?.startedAt ?? m.now;

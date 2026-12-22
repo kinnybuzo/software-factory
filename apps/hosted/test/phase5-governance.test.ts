@@ -428,7 +428,7 @@ describe("Phase 5 Wave 2 hosted governance integration (P5-I2)", () => {
       aud: botAppId,
       exp: nowSec + 120,
       nbf: nowSec - 60,
-      serviceUrl,
+      serviceurl: serviceUrl,
     })
       .setProtectedHeader({ alg: "RS256" })
       .sign(keys.privateKey);

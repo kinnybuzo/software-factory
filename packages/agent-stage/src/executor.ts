@@ -55,7 +55,8 @@ export function harnessModel(selector: string | undefined): string | undefined {
 export function modelBaseUrl(harness: HarnessKind, proxyUrl: string, selector?: string): string {
   const base = proxyUrl.replace(/(^|[^/])\/+$/, "$1");
   const provider = harnessModelProvider(harness, selector);
-  if (provider === "openai") return `${base}/openai/v1`;
+  if (provider === "openai" || provider === "ollama" || provider === "openai-compatible")
+    return `${base}/${provider}/v1`;
   // Gemini CLI appends `/v1beta/models/<model>:<action>` itself.
   if (provider === "gemini") return `${base}/gemini`;
   return `${base}/anthropic`;

@@ -1,4 +1,4 @@
-export { harnessEnv, upstreamsFromEnv } from "./env.ts";
+export { DEFAULT_OLLAMA_BASE_URL, harnessEnv, upstreamsFromEnv } from "./env.ts";
 export {
   estimateReserveUsd,
   loadPriceTableFile,
@@ -12,6 +12,7 @@ export {
   parsePriceTable,
   priceFor,
   usageCostUsd,
+  ZERO_PRICE,
 } from "./prices.ts";
 export { createModelProxy, type ProxyOptions, type Upstream } from "./proxy.ts";
 export {
@@ -25,16 +26,18 @@ export {
   RunRegistry,
 } from "./registry.ts";
 export { type RunningProxy, serveProxy } from "./server.ts";
-export type {
-  Budget,
-  Outcome,
-  Price,
-  Provider,
-  RunGrant,
-  RunUsageSummary,
-  Usage,
-  UsageBasis,
-  UsageRecord,
+export {
+  type Budget,
+  isLocalProvider,
+  type LocalProvider,
+  type Outcome,
+  type Price,
+  type Provider,
+  type RunGrant,
+  type RunUsageSummary,
+  type Usage,
+  type UsageBasis,
+  type UsageRecord,
 } from "./types.ts";
 export { extractUsage, mergeUsage, SseUsageTracker, totalTokens, ZERO_USAGE } from "./usage.ts";
 export * from "./withdrawal/index.ts";

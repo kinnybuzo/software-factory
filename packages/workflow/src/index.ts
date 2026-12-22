@@ -17,6 +17,7 @@ export * from "./domain.ts";
 export * from "./engine.ts";
 export * from "./factory-dir.ts";
 export * from "./fanout.ts";
+export * from "./forge-effects.ts";
 export { branchResources } from "./loop.ts";
 export { type ProxyReservation, proxyReservationBook } from "./loop-reservation.ts";
 export * from "./memory-store.ts";

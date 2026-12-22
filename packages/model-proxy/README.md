@@ -1,6 +1,55 @@
 # @agentrail/model-proxy
 
-Per-run model API proxy for the software factory (Anthropic and OpenAI). Holds the real vendor API keys in memory outside the sandbox, swaps per-run `sfrun_` tokens for the real key on allowed model endpoints, counts reported (or reserved worst-case) token and dollar usage, and enforces per-run token, request, and dollar caps.
+Per-run model API proxy for the software factory (Anthropic, OpenAI, Gemini, Ollama, and OpenAI-compatible local/self-hosted servers). Holds real vendor API keys in memory outside the sandbox, swaps per-run `sfrun_` tokens for upstream credentials on allowed model endpoints, counts reported (or reserved worst-case) token and dollar usage, and enforces per-run token, request, and dollar caps.
+
+## Local and self-hosted providers (`ollama`, `openai-compatible`)
+
+Local and self-hosted servers that expose an OpenAI-compatible `/v1` API (such as Ollama, vLLM, LM Studio, and llama.cpp) are supported as first-class providers without needing a dummy `OPENAI_API_KEY`.
+
+### Environment variables
+
+Set these on the proxy process (never inside a harness sandbox):
+
+| Provider | Environment variable | Required | Default / Notes |
+| --- | --- | --- | --- |
+| `ollama` | `OLLAMA_UPSTREAM_URL` (or `OLLAMA_BASE_URL`) | No | Defaults to `http://127.0.0.1:11434/v1` when `OLLAMA_ENABLED=1` (or `true`) or `OLLAMA_API_KEY` is set |
+| `ollama` | `OLLAMA_ENABLED` | No | Set to `1` or `true` to enable `ollama` at its default local URL without setting `OLLAMA_UPSTREAM_URL` |
+| `ollama` | `OLLAMA_API_KEY` | No | Optional; when omitted or empty, no `Authorization` header is sent upstream |
+| `openai-compatible` | `OPENAI_COMPATIBLE_UPSTREAM_URL` (or `OPENAI_COMPATIBLE_BASE_URL`) | Yes | Explicit base URL of the server (e.g. `http://127.0.0.1:8000/v1`) |
+| `openai-compatible` | `OPENAI_COMPATIBLE_API_KEY` | No | Optional; when set, forwarded as `Authorization: Bearer <key>`; when omitted or empty, no `Authorization` header is sent |
+
+### Example configurations
+
+**Ollama (default local port, no API key):**
+
+```sh
+export OLLAMA_ENABLED=1
+# or point at a custom host/port:
+# export OLLAMA_UPSTREAM_URL=http://127.0.0.1:11434/v1
+```
+
+**vLLM / LM Studio / llama.cpp (explicit base URL, optional API key):**
+
+```sh
+# vLLM (default port 8000, no auth)
+export OPENAI_COMPATIBLE_UPSTREAM_URL=http://127.0.0.1:8000/v1
+
+# LM Studio (default port 1234, no auth)
+export OPENAI_COMPATIBLE_UPSTREAM_URL=http://127.0.0.1:1234/v1
+
+# llama.cpp server (default port 8080, with optional bearer token)
+export OPENAI_COMPATIBLE_UPSTREAM_URL=http://127.0.0.1:8080/v1
+export OPENAI_COMPATIBLE_API_KEY=local-server-token
+```
+
+Harnesses receive `harnessEnv(proxyUrl, runToken)`, which points `OPENAI_BASE_URL` at `<proxyUrl>/ollama/v1` or `<proxyUrl>/openai-compatible/v1` with `OPENAI_API_KEY=<runToken>`. The proxy validates and strips the `sfrun_` run token before forwarding to the local server.
+
+### Pricing and budget behavior for local providers
+
+- **Unpriced local models default to `$0`:** When a model on `ollama` or `openai-compatible` has no matching entry in the price table, `priceFor` returns `$0/MTok` (`ZERO_PRICE`). Workflows with `max_cost_usd` do not fail on unpriced local models, even when `RunRegistry` uses its default `unpricedModel: "refuse"`.
+- **Token and request budgets still apply:** Usage (streaming and non-streaming) is still counted and enforced against `maxTokens`, `maxRequests`, and stage token caps.
+- **Explicit prices still override:** If you want to track self-hosted GPU cost in USD, add an explicit entry (such as `"openai-compatible/Qwen/Qwen2.5-Coder-7B-Instruct"` or `"ollama/*"`) to your price table.
+- **Endpoint trust and retention:** Prompts and tool context sent to `ollama` or `openai-compatible` are forwarded to the configured server; use a trusted endpoint, restrict direct network access to keyless servers, and rely on the server's own retention policy.
 
 ## One price table (`factory up --prices <file>`)
 

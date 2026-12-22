@@ -1,5 +1,6 @@
 import type { FactoryEvent } from "@agentrail/contracts";
-import { latestPull, type RunView } from "./state.ts";
+import { DEFAULT_OBSERVED_FORGE, effectForge, isForgeEffect } from "./forge-effects.ts";
+import { latestPull, mergeEffectOf, type RunView } from "./state.ts";
 
 /** Public destinations come from the recorded pull request, never the local factory server. */
 function pullLink(view: RunView): string | undefined {
@@ -28,18 +29,26 @@ export function issueStatus(view: RunView, event: FactoryEvent): string | undefi
         .map((line) => `> ${line}`)
         .join("\n")}`;
     case "effect.succeeded": {
-      if (event.payload.effect === "github.open_pull_request") {
+      if (isForgeEffect(event.payload.effect, "open_change")) {
+        // Another forge's change (#94): say so without its link, nor another change's GitHub one.
+        if (effectForge(event.payload.effect) !== DEFAULT_OBSERVED_FORGE)
+          return "The change is ready for review.";
         const link = pullLink(view);
         return link ? `The change is ready for review in ${link}.` : undefined;
       }
-      if (event.payload.effect !== "github.merge_pull_request" || !view.merged) return undefined;
-      break;
+      if (!isForgeEffect(event.payload.effect, "merge_change") || !view.merged) return undefined;
+      // This receipt's own landing, not an earlier one: a queued merge is announced by the
+      // queue's verdict (`change.resolved`) when it lands.
+      if (!landedReceipt(event.payload.result)) return undefined;
+      return merged(view, effectForge(event.payload.effect));
     }
     case "change.resolved":
       if (event.payload.resolution !== "merged") return undefined;
-      break;
-    case "change.reverted":
-      return `The change from ${pullLink(view) ?? "this run"} was reverted.`;
+      return merged(view, landingForge(view));
+    case "change.reverted": {
+      const link = landingForge(view) === DEFAULT_OBSERVED_FORGE ? pullLink(view) : undefined;
+      return `The change from ${link ?? "this run"} was reverted.`;
+    }
     case "run.status_changed": {
       const p = event.payload;
       if (p.to === "awaiting_approval" && view.current.kind === "approval") {
@@ -69,6 +78,22 @@ export function issueStatus(view: RunView, event: FactoryEvent): string | undefi
     default:
       return undefined;
   }
-  const link = pullLink(view);
+}
+
+/** Whether a merge effect's result names the commit it landed (a queued merge names none yet). */
+function landedReceipt(result: unknown): boolean {
+  const r = (result ?? {}) as Record<string, unknown>;
+  const sha = r.mergeSha ?? r.sha;
+  return r.status !== "queued" && typeof sha === "string" && sha !== "";
+}
+
+/** The forge the run's change landed on; GitHub when no merge effect records it. */
+function landingForge(view: RunView): string {
+  return effectForge(mergeEffectOf(view)?.effect) ?? DEFAULT_OBSERVED_FORGE;
+}
+
+/** The merge's update, linked only when it landed on GitHub, the forge `pullLink` reads. */
+function merged(view: RunView, forge: string | undefined): string {
+  const link = forge === DEFAULT_OBSERVED_FORGE ? pullLink(view) : undefined;
   return `The change was merged${link ? ` in ${link}` : ""}.`;
 }

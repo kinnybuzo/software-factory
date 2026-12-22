@@ -12,6 +12,7 @@ export const defaultPreviewGatewayImage =
   "node:24-alpine@sha256:116b800c3754b440ee0aa3ed2f20f5bf3d99a554bfd9adeea09ea8017f6e85f5";
 
 export const previewOwnerFile = "owner-start";
+const previewGatewayUid = 65532;
 const exec = promisify(execFile);
 
 // A PID is meaningful only within its boot and PID namespace. Put that
@@ -79,8 +80,6 @@ export async function makePreviewDirectory(): Promise<string> {
 // The Desktop gateway sees the preview volume, with no host or egress-gateway sockets.
 const desktopRelay = `
 const { createServer, createConnection } = require("node:net");
-const { chmodSync } = require("node:fs");
-chmodSync("/preview", 0o1777);
 const [ttl, ...ports] = process.argv.slice(1);
 for (const port of ports) {
   createServer(client => {
@@ -162,7 +161,15 @@ export async function prepareDockerPreview(options: {
   if (!image || image.startsWith("-"))
     throw new SandboxError("invalid", "Invalid preview gateway image");
   try {
-    await docker(["volume", "create", ...labels, name]);
+    // Created sticky and world-writable, so the gateway needs no root to prepare it.
+    await docker([
+      "volume",
+      "create",
+      ...labels,
+      ...["--opt", "type=tmpfs", "--opt", "device=tmpfs"],
+      ...["--opt", `o=uid=${previewGatewayUid},gid=${previewGatewayUid},mode=1777,size=1m`],
+      name,
+    ]);
     await docker([
       "run",
       "--detach",
@@ -176,7 +183,7 @@ export async function prepareDockerPreview(options: {
       "--cap-drop=ALL",
       "--security-opt=no-new-privileges",
       "--user",
-      "0:0",
+      `${previewGatewayUid}:${previewGatewayUid}`,
       "--read-only",
       "--mount",
       mount,
@@ -189,7 +196,7 @@ export async function prepareDockerPreview(options: {
       String(options.seconds),
       ...ports.map(String),
     ]);
-    // Wait for initialization of the writable volume before starting the workload relay.
+    // Check the volume is writable by the workload before starting the workload relay.
     await docker([
       "exec",
       name,

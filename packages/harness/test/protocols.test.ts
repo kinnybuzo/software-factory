@@ -157,6 +157,139 @@ describe("OpenCode invocation", () => {
     expect(OPENCODE_EXEC_CAPABILITIES.sessions.resumeAcrossSandboxes).toBe("none");
     expect(opencodeProtocol().stateFiles("ses_123", base)).toEqual([]);
   });
+
+  it("qualifies namespaced models under the proxy provider and registers local models", () => {
+    const compat = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "Qwen/Qwen2.5-Coder-32B",
+        modelProxy: { baseUrl: "http://proxy:1/openai-compatible/v1" },
+      },
+      prompt: "p",
+    });
+    expect(compat.args).toEqual([
+      "run",
+      "--format",
+      "json",
+      "--model",
+      "openai/Qwen/Qwen2.5-Coder-32B",
+    ]);
+    expect(compat.env.OPENAI_BASE_URL).toBe("http://proxy:1/openai-compatible/v1");
+    expect(compat.env.OPENAI_API_KEY).toBe(MODEL_PROXY_PLACEHOLDER_KEY);
+    const compatInline = JSON.parse(compat.env.OPENCODE_CONFIG_CONTENT ?? "{}");
+    expect(compatInline.provider).toEqual({
+      openai: {
+        options: { baseURL: "http://proxy:1/openai-compatible/v1" },
+        models: { "Qwen/Qwen2.5-Coder-32B": { name: "Qwen/Qwen2.5-Coder-32B" } },
+      },
+    });
+
+    // A local model ID that itself begins with "openai/" keeps its full ID under the proxy provider.
+    const openaiPrefixed = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "openai/gpt-oss-20b",
+        modelProxy: { baseUrl: "http://proxy:1/openai-compatible/v1" },
+      },
+      prompt: "p",
+    });
+    expect(openaiPrefixed.args).toEqual([
+      "run",
+      "--format",
+      "json",
+      "--model",
+      "openai/openai/gpt-oss-20b",
+    ]);
+    const openaiPrefixedInline = JSON.parse(openaiPrefixed.env.OPENCODE_CONFIG_CONTENT ?? "{}");
+    expect(openaiPrefixedInline.provider).toEqual({
+      openai: {
+        options: { baseURL: "http://proxy:1/openai-compatible/v1" },
+        models: { "openai/gpt-oss-20b": { name: "openai/gpt-oss-20b" } },
+      },
+    });
+
+    const ollama = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "qwen2.5-coder:14b",
+        modelProxy: { baseUrl: "http://proxy:1/ollama/v1" },
+      },
+      prompt: "p",
+    });
+    expect(ollama.args).toEqual(["run", "--format", "json", "--model", "openai/qwen2.5-coder:14b"]);
+    const ollamaInline = JSON.parse(ollama.env.OPENCODE_CONFIG_CONTENT ?? "{}");
+    expect(ollamaInline.provider).toEqual({
+      openai: {
+        options: { baseURL: "http://proxy:1/ollama/v1" },
+        models: { "qwen2.5-coder:14b": { name: "qwen2.5-coder:14b" } },
+      },
+    });
+
+    // Hosted OpenAI proxy qualifies namespaced models without injecting custom catalog entries.
+    const hosted = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "Qwen/Qwen2.5-Coder-32B",
+        modelProxy: { baseUrl: "http://proxy:1/openai/v1" },
+      },
+      prompt: "p",
+    });
+    expect(hosted.args).toEqual([
+      "run",
+      "--format",
+      "json",
+      "--model",
+      "openai/Qwen/Qwen2.5-Coder-32B",
+    ]);
+    const hostedInline = JSON.parse(hosted.env.OPENCODE_CONFIG_CONTENT ?? "{}");
+    expect(hostedInline.provider).toEqual({
+      openai: { options: { baseURL: "http://proxy:1/openai/v1" } },
+    });
+
+    // A caller that already passes a provider-qualified model on the hosted OpenAI route keeps it.
+    const qualified = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "openai/gpt-4.1",
+        modelProxy: { baseUrl: "http://proxy:1/openai/v1" },
+      },
+      prompt: "p",
+    });
+    expect(qualified.args).toEqual(["run", "--format", "json", "--model", "openai/gpt-4.1"]);
+
+    // The Anthropic route likewise keeps a model already qualified with "anthropic/".
+    const qualifiedAnthropic = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "anthropic/claude-sonnet-5-5",
+        modelProxy: { baseUrl: "http://proxy:1/anthropic" },
+      },
+      prompt: "p",
+    });
+    expect(qualifiedAnthropic.args).toEqual([
+      "run",
+      "--format",
+      "json",
+      "--model",
+      "anthropic/claude-sonnet-5-5",
+    ]);
+
+    // Without a modelProxy, already-qualified provider/model selectors stay unchanged.
+    const direct = opencodeProtocol().invocation({
+      spec: {
+        ...base,
+        model: "openrouter/google/gemini-2.5-pro",
+      },
+      prompt: "p",
+    });
+    expect(direct.args).toEqual([
+      "run",
+      "--format",
+      "json",
+      "--model",
+      "openrouter/google/gemini-2.5-pro",
+    ]);
+  });
 });
 
 describe("Pi invocation", () => {
@@ -241,6 +374,20 @@ describe("Pi invocation", () => {
     });
     expect(findRawCredentials(inv.env)).toEqual([]);
     expect(piProtocol().stateFiles("019a8f12", base)).toEqual(["sessions/**/*_019a8f12.jsonl"]);
+  });
+
+  it("pins --provider to the proxy route even for namespaced local model IDs", () => {
+    const inv = piProtocol().invocation({
+      spec: {
+        ...base,
+        model: "Qwen/Qwen2.5-Coder-32B",
+        modelProxy: { baseUrl: "http://proxy:1/openai-compatible/v1" },
+      },
+      prompt: "p",
+    });
+    expect(inv.args[inv.args.indexOf("--provider") + 1]).toBe("openai");
+    expect(inv.args[inv.args.indexOf("--model") + 1]).toBe("Qwen/Qwen2.5-Coder-32B");
+    expect(inv.env.OPENAI_BASE_URL).toBe("http://proxy:1/openai-compatible/v1");
   });
 
   it("passes --no-tools when allowlist leaves no built-in Pi tools", () => {

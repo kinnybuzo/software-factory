@@ -1,11 +1,13 @@
 import type { StageInstance, VerifyLiveStage } from "@agentrail/contracts";
 import { digestOf } from "../canonical.ts";
+import { effectForge } from "../forge-effects.ts";
 import type { PullState } from "../observe.ts";
 import { durationMs } from "../simple.ts";
 import {
   type Current,
   type EffectRecord,
   latestAppliedEffect,
+  mergeEffectOf,
   type PassRecord,
   revertKeyOf,
   windowTimerOf,
@@ -199,15 +201,33 @@ function rollback(m: DecisionContext, stage: StageInstance, gate: string) {
       `${gate} failed after the merge, and the revert pull request couldn't be opened.`,
       { stage, blocked: { gate, retriesUsed: 0 } },
     );
+  // An earlier revert is of a GitHub landing: it never undoes a later landing on another forge.
+  const forge = foreignMerge(m.s);
+  if (forge)
+    return block(
+      m,
+      "gate_failed",
+      `${gate} failed after the merge, and reverting a ${forge} merge isn't supported yet.`,
+      { stage, blocked: { gate, retriesUsed: 0 } },
+    );
   if (!earlier) requestRevert(m, `${gate} failed after the merge.`);
   setTimer(m, `${m.s.runId}:rollback:${stage.attempt}`, "wait", m.now + waitMs(m), { stage });
 }
 
+/**
+ * The forge of the run's merge when it isn't GitHub's (#94). The revert is still `github.revert`,
+ * which would act on a GitHub pull request with the same number, so such a merge isn't reverted.
+ */
+export function foreignMerge(s: DecisionContext["s"]): string | undefined {
+  const forge = effectForge(mergeEffectOf(s)?.effect);
+  return forge && forge !== "github" ? forge : undefined;
+}
+
 /** The run's revert: a person's `revert` action, or a rollback. One per run. */
 export function requestRevert(m: DecisionContext, reason: string) {
-  const merge = Object.values(m.s.effects).find(
-    (fx) => fx.effect === "github.merge_pull_request" && fx.status === "succeeded",
-  );
+  // The landing `merged` records, so the guard, the request and its completion name one change.
+  const recorded = mergeEffectOf(m.s);
+  const merge = recorded?.effect === "github.merge_pull_request" ? recorded : undefined;
   const requires = m.deps.effectors.requiresApproval("github.revert") === true;
   const approvalId = requires ? merge?.approvalId : undefined;
   const hash = merge?.artifactHash ?? m.s.merged?.changeHash;

@@ -43,6 +43,7 @@ import {
   stages,
   waitMs,
 } from "./context.ts";
+import { passCleared } from "./gates.ts";
 import { assignSeats } from "./quorum.ts";
 import { enter } from "./stages.ts";
 import { block, setTimer, status, wait } from "./status.ts";
@@ -337,6 +338,7 @@ export function openApproval(
         : authority.mode;
   const veto = authority
     ? (neverAuto(m, bindsTo, stage.id) ??
+      (!passesClearedForAuto(m, bindsTo) ? "uncleared gate pass" : undefined) ??
       (!advisoryClean(m, bindsTo) ? "advisory finding" : undefined))
     : undefined;
   const permitted =
@@ -413,15 +415,27 @@ export function openApproval(
   );
 }
 
+function checkedChanges(m: DecisionContext, bindsTo: readonly Binding[]) {
+  const bound = boundChanges(m, bindsTo);
+  const current = currentChange(m.s);
+  return bound.length > 0 ? bound : current ? [current] : [];
+}
+
+function passesClearedForAuto(m: DecisionContext, bindsTo: readonly Binding[]) {
+  return checkedChanges(m, bindsTo).every((change) => {
+    const pass = Object.values(m.s.passes)
+      .filter((p) => p.artifactHash === change.hash)
+      .at(-1);
+    return !pass || passCleared(m, pass);
+  });
+}
+
 /**
  * An advisory finding on a change the approval binds (the run's current change when it binds
  * none) sends an auto-approval to a person (§2.2). Each bound change is read by hash (P2-R1 H3).
  */
 function advisoryClean(m: DecisionContext, bindsTo: readonly Binding[]) {
-  const bound = boundChanges(m, bindsTo);
-  const current = currentChange(m.s);
-  const changes = bound.length > 0 ? bound : current ? [current] : [];
-  return changes.every((change) => {
+  return checkedChanges(m, bindsTo).every((change) => {
     const pass = Object.values(m.s.passes)
       .filter((p) => p.artifactHash === change.hash)
       .at(-1);

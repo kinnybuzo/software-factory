@@ -67,6 +67,8 @@ func TestRelayCredentialRoutes(t *testing.T) {
 		{"/git/gs:test/test-token-git/git-receive-pack", placeholder, "", "", "", http.StatusForbidden},
 		{"/git/gs:test/test-token-git/git-receive-pack", "", "Bearer " + placeholder, "", "", http.StatusForbidden},
 		{"/model/openai/v1/responses", "", "Bearer " + placeholder, "", "Bearer " + token, http.StatusOK},
+		{"/model/ollama/v1/chat/completions", "", "Bearer " + placeholder, "", "Bearer " + token, http.StatusOK},
+		{"/model/openai-compatible/v1/chat/completions", "", "Bearer " + placeholder, "", "Bearer " + token, http.StatusOK},
 		{"/model/gemini/v1beta/models/test:generateContent", "", "Bearer " + placeholder, "", "Bearer " + token, http.StatusOK},
 		{"/model/anthropic/v1/messages", placeholder, "", token, "", http.StatusOK},
 		{"/model/openai/v1/responses", "", "", "", "", http.StatusForbidden},

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -151,6 +152,15 @@ describe("gitChangeSource", () => {
     expect(await reader.readFile("head", "README.md")).toBeNull();
     expect(await reader.readFile("head", "src")).toBeNull();
     await expect(reader.readFile("head", "../x")).rejects.toThrow(/path/);
+    // The first read of a changed file fetched them all (#263): with the object cache gone, the
+    // other changed files still read, and a file outside the change has to go back to git.
+    await rm(join(dir, "cache"), { recursive: true, force: true });
+    expect(text(await reader.readFile("head", "src/new.js"))).toContain("export");
+    expect(text(await reader.readFile("head", "docs/new.md"))).not.toBeNull();
+    expect((await reader.readFile("head", "logo.bin"))?.length).toBeGreaterThan(0);
+    expect(text(await reader.readFile("base", "docs/old.md"))).not.toBeNull();
+    expect(text(await reader.readFile("base", "README.md"))).not.toBeNull();
+    await expect(reader.readFile("head", "package.json")).rejects.toThrow();
     expect(await source.stats(f.git)).toEqual({
       // A rename names both its paths, for the risk rules and CODEOWNERS (PATH-01).
       paths: change.files.flatMap((file) =>
@@ -159,6 +169,38 @@ describe("gitChangeSource", () => {
       linesChanged: change.files.reduce((n, file) => n + file.added + file.removed, 0),
       filesChanged: change.files.length,
     });
+  });
+
+  it("reads a changed file whose name ends in a carriage return as itself, not its sibling", async () => {
+    const base = await repo.commit({ foo: "plain\n" }, "base");
+    // Git for Windows won't check such a name out, so the head commit is made from objects.
+    const run = (args: string[], input = "") =>
+      execFileSync("git", args, {
+        cwd: repo.dir,
+        env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+        input,
+      })
+        .toString()
+        .trim();
+    const sibling = run(["rev-parse", `${base}:foo`]);
+    const named = run(["hash-object", "-w", "--stdin"], "the file named foo CR\n");
+    const tree = run(
+      ["mktree", "-z"],
+      `100644 blob ${sibling}\tfoo\x00100644 blob ${named}\tfoo\r\x00`,
+    );
+    const head = run([
+      ...["-c", "user.name=Fixture", "-c", "user.email=fixture@example.test"],
+      ...["commit-tree", "-p", base, "-m", "head", tree],
+    ]);
+    run(["update-ref", "refs/heads/cr", head]);
+    const git = { repo: SLUG, ref: "refs/heads/cr", baseRef: "main", baseSha: base, headSha: head };
+    const source = gitChangeSource({ cloneUrl: () => repo.dir, cacheDir: join(dir, "cache") });
+    const read = await source.read({ git, hash: gitChangeHash(git) }, new AbortController().signal);
+    if (!read.ok) throw new Error(read.error.message);
+    expect(read.value.change.files.map((file) => file.path)).toEqual(["foo\r"]);
+    // `cat-file --batch-check` reads `<sha>:foo\r` as `<sha>:foo`: the batch must leave it alone.
+    const bytes = await read.value.reader.readFile("head", "foo\r");
+    expect(bytes && new TextDecoder().decode(bytes)).toBe("the file named foo CR\n");
   });
 
   it("refuses ids that aren't full commits, and says what failed without the URL", async () => {

@@ -139,6 +139,8 @@ export type SetupOptions = {
   observer?: ObserverScript;
   /** Leave the scheduler without a forge observer. */
   noObserver?: boolean;
+  /** The forge the scripted observer reads (default: GitHub's, as `factory up`'s). */
+  observerForge?: string;
   /** Effectors other than the scripted ones (a fake forge's). `t.effectors` is then these. */
   effectors?: Effector[];
   /** The wall clock to share, for a restart on the same store. Default: a new one at `START`. */
@@ -197,7 +199,10 @@ export async function setup(options: SetupOptions = {}) {
       ? {}
       : { record: (runId, facts) => engine.recordGateEvents(runId, facts) }),
   });
-  const observer = scriptedObserver(options.observer);
+  const observer = Object.assign(
+    scriptedObserver(options.observer),
+    options.observerForge ? { forge: options.observerForge } : {},
+  );
   const scheduler = createScheduler({
     engine,
     executor,

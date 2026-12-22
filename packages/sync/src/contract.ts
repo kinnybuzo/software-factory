@@ -229,7 +229,7 @@ export type WorkerBlackboard = {
  *
  * | Relay path (worker host)                              | Coordinator target                     |
  * | ----------------------------------------------------- | -------------------------------------- |
- * | `/model/<provider>/<rest>` (Anthropic, OpenAI, Gemini) | the model proxy's `/<provider>/<rest>` |
+ * | `/model/<provider>/<rest>` (Anthropic, OpenAI, Gemini, Ollama, OpenAI-compatible) | the model proxy's `/<provider>/<rest>` |
  * | `/git/<session>/<secret>/info/refs?service=git-upload-pack` or `git-receive-pack` | the git proxy's data listener, `/<session>/<secret>/info/refs?…` |
  * | `/git/<session>/<secret>/git-upload-pack`, `/git/<session>/<secret>/git-receive-pack` | the git proxy's data listener, `/<session>/<secret>/<service>` |
  * | `/mcp` (POST, GET, DELETE; no query), `Authorization: Bearer <run token>` (P2-F48) | the MCP gateway's loopback TLS front, `/mcp`, its certificate pinned |
@@ -243,7 +243,7 @@ export const DATA_PLANE = {
   model: "/model/",
   git: "/git/",
   mcp: "/mcp",
-  modelProviders: ["anthropic", "openai", "gemini"],
+  modelProviders: ["anthropic", "openai", "gemini", "ollama", "openai-compatible"],
   gitServices: ["info/refs", "git-upload-pack", "git-receive-pack"],
 } as const;
 

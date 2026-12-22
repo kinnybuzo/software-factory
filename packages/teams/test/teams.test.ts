@@ -41,16 +41,18 @@ async function token(
     aud?: string;
     exp?: number | undefined;
     nbf?: number | undefined;
+    serviceurl?: string | undefined;
     serviceUrl?: string | undefined;
   } = {},
   signingKey = keys.privateKey,
 ) {
+  // Shaped like a Bot Connector token: the service URL claim is `serviceurl`, all lowercase.
   const payload: JWTPayload = {
     iss: issuer,
     aud: botAppId,
     exp: seconds + 100,
     nbf: seconds - 100,
-    serviceUrl,
+    serviceurl: serviceUrl,
   };
   for (const [name, value] of Object.entries(claims)) {
     if (value === undefined) delete payload[name];
@@ -80,8 +82,20 @@ describe("Bot Framework verification", () => {
   it("checks the exact signed serviceUrl and rejects non-Teams endpoints", async () => {
     expect(await verify(await token(), "https://smba.trafficmanager.net/europe/")).toBe(false);
     const substitute = "https://smba.trafficmanager.net.example/amer/";
-    expect(await verify(await token({ serviceUrl: substitute }), substitute)).toBe(false);
-    expect(await verify(await token({ serviceUrl: undefined }), serviceUrl)).toBe(false);
+    expect(await verify(await token({ serviceurl: substitute }), substitute)).toBe(false);
+    expect(await verify(await token({ serviceurl: undefined }), serviceUrl)).toBe(false);
+  });
+
+  it("reads the service URL only from the lowercase serviceurl claim", async () => {
+    // `serviceUrl` is the activity's property name. The Bot Connector never signs it as a claim,
+    // so a token that carries only that spelling has no signed service URL.
+    const camelCaseOnly = await token({ serviceurl: undefined, serviceUrl });
+    expect(await verify(camelCaseOnly, serviceUrl)).toBe(false);
+    // An extra camelCase claim is ignored: it can neither break a valid token nor vouch for a
+    // different service URL than the one signed in `serviceurl`.
+    const other = "https://smba.trafficmanager.net/europe/";
+    expect(await verify(await token({ serviceUrl: other }), serviceUrl)).toBe(true);
+    expect(await verify(await token({ serviceUrl: other }), other)).toBe(false);
   });
 });
 
