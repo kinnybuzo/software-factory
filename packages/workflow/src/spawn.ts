@@ -489,7 +489,7 @@ export type SpawnerDeps = {
 };
 
 /** Refusals of a submit that a later try can't change: the list or the configuration is wrong. */
-const FINAL: ReadonlySet<string> = new Set([
+export const finalSubmissionErrors: ReadonlySet<string> = new Set([
   "unknown_workflow",
   "invalid_params",
   "invalid_work_item",
@@ -774,7 +774,7 @@ export async function createChildren(deps: SpawnerDeps, job: SpawnJob): Promise<
       return failure(
         answer.error.code,
         `${child.task}: ${answer.error.message}`,
-        !FINAL.has(answer.error.code),
+        !finalSubmissionErrors.has(answer.error.code),
       );
     if (answer.value.runId !== child.runId || answer.value.workItemId !== child.workItemId)
       return failure("spawn_mismatch", `${child.task} was created under other ids`, false);

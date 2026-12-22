@@ -219,11 +219,9 @@ export async function loadAgentsConfig(
       ? planServeWorkers(args, input.stateDir, input.cwd ?? process.cwd(), rt.serveWorkers)
       : undefined);
 
-  const declared = factoryDoc?.spec?.intake?.conversations;
-  const workflow = declared?.workflow ?? env.FACTORY_THREAD_WORKFLOW;
-  const optedIn = new Set(
-    intakeSources.filter((s) => s.conversations ?? !declared).map((s) => s.id),
-  );
+  const threads = factoryDoc?.spec?.intake?.conversations;
+  const workflow = threads?.workflow;
+  const optedIn = new Set(intakeSources.filter((s) => s.conversations).map((s) => s.id));
   for (const s of intakeSources) {
     if (
       s.conversations &&
@@ -240,22 +238,9 @@ export async function loadAgentsConfig(
     )
       return fail("GitHub conversations require a repository or label filter");
   }
-  if (declared && !optedIn.size) warn("No intake source enables conversations.");
-  const threads = declared ?? {
-    workflow,
-    actions: env.FACTORY_THREAD_ACTIONS === "1",
-    attachments: env.FACTORY_THREAD_ATTACHMENTS === "1" ? "thread" : "off",
-    results: env.FACTORY_THREAD_RESULTS === "1" ? "answers" : "off",
-    triage:
-      env.FACTORY_SLACK_THREAD_TRIAGE === "1"
-        ? "source"
-        : env.FACTORY_SLACK_THREAD_TRIAGE === "after_intent"
-          ? "after_intent"
-          : "off",
-    approval_cards: true,
-  };
+  if (threads && !optedIn.size) warn("No intake source enables conversations.");
   let botUser = env.FACTORY_SLACK_BOT_USER_ID;
-  if (workflow) {
+  if (threads && workflow) {
     const w = factory.workflows.find((w) => w.pin.name === workflow);
     if (!w) return fail(`Unknown thread workflow: ${workflow}`);
     for (const stage of w.definition.spec.stages) {
@@ -289,13 +274,7 @@ export async function loadAgentsConfig(
         );
       botUser = auth.value.user_id;
     }
-  } else if (
-    threads.actions ||
-    threads.attachments !== "off" ||
-    threads.results !== "off" ||
-    threads.triage !== "off"
-  )
-    warn("Thread options require a conversation workflow.");
+  }
   // 2. Where agents may run.
   const sandboxes = agentSandboxes({
     devLocal: args.devUnsafeLocalSandbox === true,
@@ -379,7 +358,6 @@ export async function loadAgentsConfig(
           stateDir: input.stateDir,
           sources: pushSettings.sources,
           github: { ...connection, repos, botLogin: bot.login },
-          conversations: !!workflow && !declared,
           sourceSecrets: pushSettings.sourceSecrets,
           ...(factoryDoc?.spec?.intake?.admission
             ? { admission: factoryDoc.spec.intake.admission }

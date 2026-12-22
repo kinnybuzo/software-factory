@@ -1,7 +1,6 @@
-import type { GitHubClient } from "@agentrail/github";
 import type { Effector } from "@agentrail/workflow";
 import { gitChangeOf, pullNumberOf, type RunView } from "@agentrail/workflow";
-import { fail } from "./github.ts";
+import { type Context, type EffectorsOptions, fail, transportError } from "./github.ts";
 
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object";
 const sha = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{40}$/.test(v);
@@ -30,13 +29,25 @@ export type ThreadPull = NonNullable<ReturnType<typeof threadPull>>;
 
 /** The API does not condition state updates on the head. Check both before and after.
  * Only a factory-created, still unmerged draft in the same repository may change state. */
-export function threadPulls(client: GitHubClient, login: string) {
+export function bindThreadPulls(
+  { client, botLogin: login }: EffectorsOptions,
+  register: (
+    name: string,
+    approval: boolean,
+    guarantee: "lookup",
+    run: (context: Context) => ReturnType<Effector["apply"]>,
+  ) => Effector,
+) {
   async function request(p: ThreadPull, signal: AbortSignal, state?: "open" | "closed") {
     const result = await client.request(`repos/${p.repo}/pulls/${p.number}`, (v) => v, {
       ...(state ? { method: "PATCH", body: { state } } : {}),
       signal,
     });
-    if (!result.ok) throw Error(`GitHub draft lookup or update failed (${result.error.status})`);
+    if (!result.ok) {
+      const failed = transportError(result.error);
+      if (failed.retryable) throw Error(failed.error.code);
+      return;
+    }
     const v = result.value;
     if (
       !object(v) ||
@@ -67,30 +78,22 @@ export function threadPulls(client: GitHubClient, login: string) {
     state: "open" | "closed",
     authorized: () => Promise<boolean>,
   ): Effector {
-    return {
-      name: "github.set_draft_state",
-      requiresApproval: false,
-      guarantee: "lookup",
-      async apply(requested, signal) {
+    return register("github.set_draft_state", false, "lookup", async ({ slug, signal }) => {
+      if (slug.toLowerCase() !== p.repo.toLowerCase())
+        return fail("invalid_effect", "Wrong draft repository");
+      try {
+        const before = await read(p, signal);
         if (
-          requested.effect !== this.name ||
-          requested.workItem.repo?.toLowerCase() !== p.repo.toLowerCase()
+          before &&
+          (await authorized()) &&
+          (before.state === state || (await request(p, signal, state))?.state === state)
         )
-          return fail("invalid_effect", "Wrong repository or effect");
-        try {
-          const before = await read(p, signal);
-          if (
-            before &&
-            (await authorized()) &&
-            (before.state === state || (await request(p, signal, state))?.state === state)
-          )
-            return { ok: true, result: { number: p.number, state, headSha: p.headSha } };
-          return fail("stale_binding", "Draft binding or authority changed");
-        } catch {
-          return fail("github_unavailable", "Draft lookup or update could not be confirmed", true);
-        }
-      },
-    };
+          return { ok: true, result: { number: p.number, state, headSha: p.headSha } };
+        return fail("stale_binding", "Draft binding or authority changed");
+      } catch {
+        return fail("github_unavailable", "Draft lookup or update could not be confirmed", true);
+      }
+    });
   }
   // Compare every changed path, mode and blob on both bases. A truncated tree, conflict,
   // extra file, unrelated edit or a changed base never retires the first draft.
@@ -99,7 +102,10 @@ export function threadPulls(client: GitHubClient, login: string) {
       const r = await client.request(`repos/${p.repo}/git/trees/${commit}?recursive=1`, (v) => v, {
         signal: AbortSignal.timeout(20000),
       });
-      if (!r.ok) throw Error("Cannot read the committed tree");
+      if (!r.ok) {
+        if (transportError(r.error).retryable) throw Error("Cannot read the committed tree");
+        return;
+      }
       const t = r.value;
       if (!object(t) || t.truncated !== false || !Array.isArray(t.tree)) return;
       const rows = new Map<string, string>();

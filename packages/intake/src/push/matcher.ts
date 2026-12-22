@@ -59,7 +59,12 @@ export type ThreadTurn = {
 export type ThreadHandler = {
   enabled?(sourceId: string): boolean;
   interested?(event: GitHubCommentObservation): Promise<boolean>;
-  defer?(id: string, deliver: () => Promise<boolean>, provider: "slack" | "github"): void;
+  defer?(
+    id: string,
+    deliver: () => Promise<boolean>,
+    provider: "slack" | "github",
+    binding: { address: string; owner: string; repo?: string },
+  ): void;
   prepare(event: IntakeObservation, work: WorkItemRequest): Promise<ThreadTurn | false | undefined>;
   apply(turn: ThreadTurn, work: WorkItemRequest): Promise<Result<void>>;
 };
@@ -628,6 +633,11 @@ export function createPushIntake(options: PushIntakeOptions) {
         match.record.deliveryId,
         async () => (await apply(admission, coordinator, store, true)).ok,
         match.turn.identity.kind === "slack" ? "slack" : "github",
+        {
+          address: match.turn.address,
+          owner: match.request.requester.id,
+          ...(match.request.repo && { repo: match.request.repo }),
+        },
       );
       return { ok: true, value: match };
     }
@@ -783,10 +793,16 @@ export function createPushIntake(options: PushIntakeOptions) {
   async function resumePending(
     coordinator: PushCoordinator,
     store: PushAdmissionStore,
+    // Replayed turns run after startup and must observe the live input gate.
+    live = coordinator,
   ): Promise<Result<void>> {
     let result: Result<void> = { ok: true, value: undefined };
     for (const match of store.pending()) {
-      const resumed = await apply({ match, completed: false }, coordinator, store);
+      const resumed = await apply(
+        { match, completed: false },
+        match.request && match.turn && live.threads?.defer ? live : coordinator,
+        store,
+      );
       if (!resumed.ok) result = resumed;
     }
     return result;

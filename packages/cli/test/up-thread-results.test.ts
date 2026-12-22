@@ -131,6 +131,15 @@ it("verifies all promised outputs before publishing any and honors a private res
     refused: false,
   });
   expect(await resolve(files, [])).toMatchObject({ results: [], refused: false });
+  const privateResult = () => threadResult({ artifacts } as RunView, "receipt", store);
+  expect(await privateResult()).toEqual({ message: "Done", results: [], refused: false });
+  await resolve(files, ["one"]);
+  expect(await privateResult()).toMatchObject({
+    message: expect.stringContaining("File sharing is disabled"),
+    results: [],
+  });
+  await resolve(["one"], []);
+  expect(await privateResult()).toBeUndefined();
   expect(await resolve([], [], "blocked")).toMatchObject({ refused: true, results: [] });
   for (const invalid of [["one"], ["one", "one"], [...files, "missing"]])
     expect(await resolve(invalid, ["one"])).toBeUndefined();

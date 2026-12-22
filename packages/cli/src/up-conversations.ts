@@ -4,7 +4,6 @@ import { createSecretGuard } from "@agentrail/agent-stage";
 import { threadPull, threadPulls } from "@agentrail/effectors";
 import type { GitHubClient } from "@agentrail/github";
 import type { GitHubCommentObservation, IntakeObservation, ThreadHandler } from "@agentrail/intake";
-import type { CoreSource } from "@agentrail/server";
 import {
   type ApprovalLookup,
   approvalCard,
@@ -17,11 +16,13 @@ import {
   type BlobStore,
   type Coordinator,
   type EffectAmbiguityMs,
+  finalSubmissionErrors,
   pullNumberOf,
   type RunView,
   TERMINAL,
   type WorkflowEngine,
   type WorkItemRequest,
+  workItemIdFor,
 } from "@agentrail/workflow";
 import { linkedGitHubRuns, terminalRefusals } from "./up-intake-github.ts";
 import { privateState } from "./up-people-state.ts";
@@ -40,6 +41,7 @@ import {
   string,
   type Target,
   threadContext,
+  threadText,
 } from "./up-thread-context.ts";
 import type { ThreadFiles } from "./up-thread-files.ts";
 import {
@@ -84,11 +86,13 @@ type Entry = ResultReceipt & {
   lastEvent?: string;
   lastStatus?: string;
   refusedReply?: boolean;
+  rejection?: string;
   done?: boolean;
   pending?: string;
   next?: number;
   failures?: number;
-  exhausted?: boolean;
+  delayedAt?: number;
+  delaySent?: boolean;
   progress?: SlackProgress;
   route?: Route;
   receipt?: Receipt;
@@ -105,7 +109,6 @@ type Options = {
   sync?: () => Promise<unknown>;
   recordIntake?: Coordinator["recordIntake"];
   comment: import("@agentrail/workflow").Effector;
-  audit?: Pick<CoreSource, "append">;
   githubUploads?: boolean;
   uploads?: Pick<ThreadFiles, "bind" | "inherit">;
   stateDir: string;
@@ -115,6 +118,7 @@ type Options = {
   actions?: ThreadActions;
   github: GitHubClient;
   login: string;
+  repoOwner: string;
   slack?: {
     web: SlackWebApi;
     bot: string;
@@ -143,9 +147,17 @@ export function conversations(o: Options) {
     () => ({}),
   );
   const ledger = file.read();
+  // Do not revive writes abandoned by a previous release on upgrade.
+  for (const entry of Object.values(ledger))
+    if ("exhausted" in entry && entry.exhausted) entry.done = true;
   const { history, currentUploads } = threadContext(o);
-  const dispatcher = o.actions && threadActions({ ...o, ...o.actions });
-  const drafts = threadPulls(o.github, o.login);
+  const drafts = threadPulls({
+    client: o.github,
+    botLogin: o.login,
+    owner: o.repoOwner,
+    runBaseUrl: o.web,
+  });
+  const dispatcher = o.actions && threadActions({ ...o, ...o.actions, drafts });
   function snapshot(v: RunView) {
     const current = v.current;
     const facts = [
@@ -162,8 +174,9 @@ export function conversations(o: Options) {
     if (v.merged) facts.push("merged");
     return facts.join(", ");
   }
-  const recent = (e: Entry) => (!e.done && !e.exhausted) || o.now() - e.at < retention;
+  const recent = (e: Entry) => !e.done || o.now() - e.at < retention;
   const bound = (address: string) =>
+    Array.from(pending.values()).some((job) => job.address === address) ||
     Object.values(ledger).some((e) => e.address === address && recent(e));
   const slack = o.slack && {
     bot: o.slack.bot,
@@ -259,9 +272,15 @@ export function conversations(o: Options) {
     const participants = Object.values(ledger).filter(
       (e) => recent(e) && e.address === address && e.repo === work.repo,
     );
-    const related = dispatcher
-      ? participants.length
-      : participants.some((e) => e.owner === work.requester.id);
+    // Count only durably admitted turns. This is also rebuilt by resumePending.
+    const related =
+      participants.some((e) => dispatcher || e.owner === work.requester.id) ||
+      Array.from(pending.values()).some(
+        (job) =>
+          job.address === address &&
+          job.repo === work.repo &&
+          (dispatcher || job.owner === work.requester.id),
+      );
     const slackTurn = target.kind === "slack";
     if (!explicit && !related && (target.kind === "slack" || target.line)) return false;
     // The conversation is shared. Bind operations only to runs this actor can steer.
@@ -282,7 +301,7 @@ export function conversations(o: Options) {
         return;
       if (v.template.name !== o.workflow || v.current.kind === "question") matches.set(v.runId, v);
     };
-    for (const e of participants) if (!e.done) add(await o.runs.view(e.run));
+    for (const e of participants) if (!e.done && e.run) add(await o.runs.view(e.run));
     if (target.kind === "github" && (!target.line || dispatcher)) {
       for await (const run of linkedGitHubRuns(o.runs, (event as GitHubCommentObservation).target))
         add(run);
@@ -361,7 +380,15 @@ export function conversations(o: Options) {
   // attempts in the current process and is rebuilt by resumePending on startup.
   const pending = new Map<
     string,
-    { deliver: () => Promise<boolean>; due: number; failures: number; provider: Target["kind"] }
+    {
+      address: string;
+      owner: string;
+      repo?: string;
+      deliver: () => Promise<boolean>;
+      due: number;
+      failures: number;
+      provider: Target["kind"];
+    }
   >();
   async function enrich(
     turn: import("@agentrail/intake").ThreadTurn,
@@ -402,8 +429,9 @@ export function conversations(o: Options) {
     return {
       prepare,
       ...(o.enabled && { enabled: o.enabled }),
-      defer(id, deliver, provider) {
-        if (!pending.has(id)) pending.set(id, { deliver, due: 0, failures: 0, provider });
+      defer(id, deliver, provider, binding) {
+        if (!pending.has(id))
+          pending.set(id, { ...binding, deliver, due: 0, failures: 0, provider });
       },
       async interested(e) {
         const { repo, number } = e.target;
@@ -440,7 +468,7 @@ export function conversations(o: Options) {
           if (!r.ok && r.error.code !== "duplicate") {
             if (!terminalRefusals.has(r.error.code)) return r;
             const refusal = await o.recordIntake?.({
-              deliveryId: `${key}:action-refused`,
+              deliveryId: `thread:${fingerprint(key)}:action-refused`,
               sourceType: work.source.type,
               outcome: "rejected",
               reason: r.error.code,
@@ -462,7 +490,26 @@ export function conversations(o: Options) {
           }
         } else {
           const r = await sender.submitWorkItem(work);
-          if (!r.ok) return r;
+          if (!r.ok) {
+            if (!finalSubmissionErrors.has(r.error.code)) return r;
+            const recorded = await o.recordIntake?.({
+              deliveryId: `thread:${fingerprint(key)}:refused`,
+              sourceType: work.source.type,
+              outcome: "rejected",
+              reason: r.error.code,
+            });
+            if (recorded && !recorded.ok) return recorded;
+            // Persist a refusal even though there is no run to poll.
+            ledger[key] = {
+              address: turn.address,
+              owner: work.requester.id,
+              run: "",
+              at: o.now(),
+              rejection: r.error.code,
+            };
+            save();
+            return { ok: true, value: undefined };
+          }
           id = r.value.runId;
         }
         const prior = Object.values(ledger).find(
@@ -476,6 +523,8 @@ export function conversations(o: Options) {
             : prior?.route
               ? { route: prior.route }
               : {}),
+          ...(prior?.announced && { announced: prior.announced }),
+          ...(prior?.card && { card: prior.card }),
           ...(prior?.replaces ? { replaces: prior.replaces } : {}),
           ...(turn.messageTs && o.slack?.web.reaction && { progress: { ts: turn.messageTs } }),
           owner: work.requester.id,
@@ -483,6 +532,7 @@ export function conversations(o: Options) {
           at: o.now(),
           ...(work.repo ? { repo: work.repo } : {}),
         };
+        if (prior) delete prior.card;
         save();
         // Do not hold the Socket Mode acknowledgement open for Web API calls.
         if (turn.messageTs && o.slack?.web.reaction)
@@ -491,8 +541,8 @@ export function conversations(o: Options) {
       },
     };
   }
-  // Use a separate catalog stream. Only the workflow engine owns the run
-  // stream. Keep raw user text, uploads and model reasoning out of this record.
+  // Record the interpretation alongside the originating intake. Only the
+  // workflow engine may report effect outcomes. Never persist raw thread text.
   async function audit(
     v: RunView,
     route: Route | undefined,
@@ -500,61 +550,29 @@ export function conversations(o: Options) {
     pull: number,
     receipt?: Receipt,
   ) {
-    if (!o.audit || !route || action === "answer" || action === "blocked") return;
-    const draft = ["close", "reopen", "supersede"].includes(action);
-    const effect = draft ? "github.set_draft_state" : `thread.${action}`;
-    const idempotencyKey = `${v.runId}:thread:1:${effect}`;
-    const common = { runId: route.target?.id ?? v.runId, effect, idempotencyKey, kind: "outbox" };
-    const base = {
-      key: `${idempotencyKey}:${receipt ? "result" : "request"}`,
-      typeVersion: 1,
-      actor: { kind: "system" as const, component: "intake" },
-      stream: "thread-actions",
-    };
-    if (!receipt) {
-      await o.audit.append([
-        {
-          ...base,
-          type: "effect.requested",
-          payload: {
-            ...common,
-            stage: { id: "thread", attempt: 1 },
-            params: {
-              interpreted: true,
-              actor: v.workItem.requester.id,
-              via: route.identity.kind,
-              turn: v.runId,
-              action,
-              pull,
-              ...(route.target && { target: route.target.id, revision: route.target.version }),
-            },
-          },
-        },
-      ]);
-    } else if (receipt.refused) {
-      await o.audit.append([
-        {
-          ...base,
-          type: "effect.failed",
-          payload: {
-            ...common,
-            error: { code: "thread_refused", message: "The requested action could not proceed" },
-            retryable: false,
-          },
-        },
-      ]);
-    } else {
-      await o.audit.append([
-        {
-          ...base,
-          type: "effect.succeeded",
-          payload: {
-            ...common,
-            result: { action, pull, ...(receipt.child && { child: receipt.child }) },
-          },
-        },
-      ]);
-    }
+    if (!o.recordIntake || !route || action === "answer" || action === "blocked") return;
+    const result = await o.recordIntake({
+      deliveryId: `thread:${fingerprint(`${v.runId}:${action}`)}:${receipt ? "result" : "request"}`,
+      sourceType: route.identity.kind === "slack" ? "slack.app_mention" : "github.issue_comment",
+      externalId: JSON.stringify({
+        turn: v.runId,
+        actor: v.workItem.requester.id,
+        via: route.identity.kind,
+        action,
+        pull,
+        ...(route.target && { target: route.target.id, revision: route.target.version }),
+        ...(receipt?.child && { child: receipt.child }),
+      }),
+      workflow: v.template.name,
+      workItemId: v.workItem.id,
+      reason: receipt
+        ? receipt.refused
+          ? "interpreted_refused"
+          : "interpreted_accepted"
+        : "interpreted_request",
+      outcome: receipt?.refused ? "rejected" : "matched",
+    });
+    if (!result.ok) throw Error("Could not record interpreted action");
   }
   async function publish(v: RunView, e: Entry, key: string) {
     const t = JSON.parse(e.address) as Target;
@@ -737,19 +755,7 @@ export function conversations(o: Options) {
     if (!card && pr && v.workItem.repo) msg += `\n${o.web}/${v.workItem.repo}/pull/${pr}`;
     const marker = fingerprint(`${key}:${phase}:${String(pr ?? 0)}`);
     if (e.done || e.delivered === marker) return;
-    const safe = clean(msg).replace(/@/g, "@\u200b");
-    // Slack interprets <...> as mentions and links. Preserve comparison
-    // operators in GitHub code spans while preventing injected HTML markers.
-    let text = excerpt(
-      t.kind === "slack"
-        ? safe
-            .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
-            .replaceAll("&", "&amp;")
-            .replaceAll("<", "&lt;")
-            .replaceAll(">", "&gt;")
-        : safe.replace(/<(?=[a-zA-Z/!?])/g, "&lt;"),
-      30_000,
-    );
+    let text = excerpt(threadText(t.kind, msg), 30_000);
     const primary =
       v.status === "succeeded" && !e.receipt?.refused && intent?.action === "answer"
         ? intentName
@@ -779,14 +785,40 @@ export function conversations(o: Options) {
       }
       text = "Preview files";
     }
-    const links = results.length
-      ? `\n\n${results.map((f) => `[${f.name}](${f.url})`).join(" · ")}`
-      : "";
     const retry = e.pending === marker;
     if (retry && e.pendingAt !== undefined && o.now() - e.pendingAt < ambiguityMs) return;
     e.pendingAt = o.now();
     e.pending = marker;
     save();
+    await post(t, v, e, { key, marker, text, retry, results, card, pr, approval, votes });
+    if (pr) e.announced = pr;
+    delete e.pendingAt;
+    e.delivered = marker;
+    delete e.pending;
+    e.done = !!refusedReply || TERMINAL.has(v.status);
+    save();
+  }
+  async function post(
+    t: Target,
+    v: Pick<RunView, "runId" | "workItem">,
+    e: Entry,
+    message: {
+      key: string;
+      marker: string;
+      text: string;
+      retry: boolean;
+      results?: Awaited<ReturnType<typeof resultFiles>>;
+      card?: Card | undefined;
+      pr?: number | undefined;
+      approval?: string | undefined;
+      votes?: number;
+    },
+  ) {
+    const { key, marker, retry, results = [], pr, approval, votes = 0 } = message;
+    let { text, card } = message;
+    const links = results.length
+      ? `\n\n${results.map((f) => `[${f.name}](${f.url})`).join(" · ")}`
+      : "";
     if (t.kind === "slack") {
       const client = o.slack?.web;
       if (!client || t.team !== o.slack?.team)
@@ -850,43 +882,81 @@ export function conversations(o: Options) {
       );
       if (!delivered.ok) throw Error(`GitHub thread post: ${delivered.error.code}`);
     }
-    if (pr) e.announced = pr;
-    delete e.pendingAt;
-    e.delivered = marker;
-    delete e.pending;
-    delete e.failures;
-    delete e.next;
-    e.done = !!refusedReply || TERMINAL.has(v.status);
+  }
+  // A submission refusal has no RunView. Only publish a generic message
+  // to its admitted address, with no payload, links, or model content.
+  async function notice(t: Target, e: Entry, key: string) {
+    const marker = fingerprint(`${key}:${e.rejection ? "declined" : "delay"}`);
+    const retry = e.delayedAt !== undefined;
+    if (retry && o.now() - (e.delayedAt ?? 0) < ambiguityMs) return;
+    e.delayedAt = o.now();
+    save();
+    await post(
+      t,
+      {
+        runId: e.run || "intake",
+        workItem: {
+          id: workItemIdFor(key),
+          title: "Thread delivery",
+          domain: "software",
+          requester: { kind: "user", id: e.owner },
+          createdAt: new Date(e.at).toISOString(),
+          source: { type: t.kind === "github" ? "github.issue_comment" : "slack.app_mention" },
+          ...(t.kind === "github" && { repo: t.repo }),
+        },
+      },
+      e,
+      {
+        key,
+        marker,
+        retry,
+        text: e.rejection
+          ? `AgentRail declined this request (${e.rejection}). No run was started.`
+          : "I’m having trouble completing this request. I’ll keep retrying. You don’t need to resend it.",
+      },
+    );
+    if (e.rejection) e.done = true;
+    e.delaySent = true;
     save();
   }
   async function deliver(kind: Target["kind"]) {
+    const waiting = new Set<string>();
     for (const [key, job] of pending) {
-      if (job.provider !== kind || job.due > o.now()) continue;
-      if (await job.deliver().catch(() => false)) pending.delete(key);
-      else {
+      if (job.provider !== kind || waiting.has(job.address)) continue;
+      if (job.due <= o.now()) {
+        if (await job.deliver().catch(() => false)) {
+          pending.delete(key);
+          continue;
+        }
         job.due = o.now() + Math.min(60000, 2000 * 2 ** job.failures++);
         if (job.failures === 1) o.warn("Thread admission pending retry");
       }
+      waiting.add(job.address);
     }
     let synced = false;
     for (const [key, e] of Object.entries(ledger)) {
       const target = JSON.parse(e.address) as Target;
       if (target.kind !== kind) continue;
-      if (!recent(e) && (e.done || e.exhausted)) {
+      if (!recent(e)) {
         delete ledger[key];
         save();
         continue;
       }
-      const settled = e.done || e.exhausted;
+      const settled = e.done;
       if (
         (settled && !e.progress) ||
         Math.max(e.next ?? 0, (e.draftAttempt ?? -Infinity) + ambiguityMs) > o.now()
       )
         continue;
+      // A projection outage belongs to the batch, not to every individual turn.
+      if (!e.rejection && !synced) {
+        await o.sync?.();
+        synced = true;
+      }
       try {
-        if (!synced) {
-          await o.sync?.();
-          synced = true;
+        if (e.rejection) {
+          await notice(target, e, key);
+          continue;
         }
         const v = await o.runs.view(e.run);
         if (!v || v.workItem.requester.id !== e.owner) throw Error("Thread run unavailable");
@@ -929,7 +999,7 @@ export function conversations(o: Options) {
           e.lastStatus = v.status;
         }
         if (e.progress && target.kind === "slack" && target.team === o.slack?.team) {
-          const clear = hidden || e.exhausted || (e.done && !TERMINAL.has(v.status));
+          const clear = hidden || (e.done && !TERMINAL.has(v.status));
           const changed = await syncSlackProgress(
             o.slack.web,
             target,
@@ -938,24 +1008,22 @@ export function conversations(o: Options) {
             o.now(),
             o.warn,
           );
-          if (
-            (e.done || e.exhausted) &&
-            !e.progress.reactionRetry?.due &&
-            !e.progress.statusRetry?.due
-          ) {
+          if (e.done && !e.progress.reactionRetry?.due && !e.progress.statusRetry?.due) {
             delete e.progress;
             save();
           } else if (changed) save();
         }
-        if (hidden) save();
+        if (e.failures || e.next || e.delaySent) {
+          delete e.failures;
+          delete e.next;
+          delete e.delaySent;
+          delete e.delayedAt;
+          save();
+        } else if (hidden) save();
       } catch (error) {
         e.failures = (e.failures ?? 0) + 1;
-        if (e.failures >= 12) {
-          e.exhausted = true;
-          save();
-          o.warn(`Thread delivery needs attention (${kind}, run ${e.run})`);
-          continue;
-        }
+        if (e.failures >= 12 && !e.delaySent && !e.rejection)
+          await notice(target, e, key).catch(() => o.warn("Thread delay notice pending"));
         e.next = Math.max(
           o.now() + Math.min(300000, 2000 * 2 ** e.failures),
           (e.pendingAt ?? e.draftAttempt ?? -Infinity) + ambiguityMs,

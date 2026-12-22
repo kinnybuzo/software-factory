@@ -34,6 +34,7 @@ export type PromptInput = { artifact: ProducedArtifact; text?: string; truncated
 
 export type PromptContext = {
   request: AgentStageRequest;
+  attachmentWarning?: string;
   outputs: readonly PlannedOutput[];
   inputs: readonly PromptInput[];
   /** The branch the checkout is on, and the commit it starts from. */
@@ -248,6 +249,7 @@ export function initialPrompt(ctx: PromptContext): string {
     renderContextSection(request.context?.pack, request.profile?.spec.context.budget_tokens),
     renderIntentBriefingSection(request.context?.briefing),
     attachmentSection(request.attachments),
+    ctx.attachmentWarning,
     inputsSection(ctx.inputs),
     feedbackSection(request),
     answerSection(request),
@@ -270,6 +272,7 @@ export function resumePrompt(ctx: PromptContext): string {
     feedbackSection(request),
     renderIntentBriefingSection(request.context?.briefing),
     attachmentSection(request.attachments),
+    ctx.attachmentWarning,
     inputsSection(ctx.inputs),
     workspaceSection(ctx, request.permissions),
     outputsSection(ctx.outputs),

@@ -19,7 +19,7 @@ export async function resultFiles(
   view: RunView,
   primary: string,
   store: Pick<BlobStore, "get">,
-  base: string,
+  base: string | undefined,
   selected?: readonly string[],
 ) {
   const main = view.artifacts[primary];
@@ -58,7 +58,7 @@ export async function resultFiles(
       name,
       hash: a.hash,
       bytes: blob.content,
-      url: new URL(`/results/${a.hash}/${name}`, base).href,
+      url: base ? new URL(`/results/${a.hash}/${name}`, base).href : "",
     });
   }
   return selected && selected.length !== results.length ? [] : results;
@@ -108,14 +108,22 @@ export async function threadResult(
   )
     return;
   if (outcome === "blocked" && share.length === 0) return { message, refused: true, results: [] };
-  if (outcome !== "completed" || (files.length && !base)) return;
+  if (outcome !== "completed") return;
   const actual = Object.values(view.artifacts).filter(
     (a) => attachmentFormat(a.type) && sameStageInstance(a.stage, primary.stage),
   );
   if (actual.length !== files.length || actual.some((a) => !files.includes(a.name))) return;
   // Verify the whole claimed set, including private intermediates, before acknowledging it.
-  const all = base ? await resultFiles(view, name, store, base, files) : [];
+  const all = await resultFiles(view, name, store, base, files);
   if (all.length !== files.length) return;
+  if (!base)
+    return {
+      message: share.length
+        ? `${message}\nFile sharing is disabled. The files remain in the run.`
+        : message,
+      refused: false,
+      results: [],
+    };
   const results = share.map((key) => all[files.indexOf(key)] as ResultFile);
   return { message, refused: false, results };
 }

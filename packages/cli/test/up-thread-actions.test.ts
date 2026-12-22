@@ -1,4 +1,4 @@
-import { threadPull } from "@agentrail/effectors";
+import { threadPull, threadPulls } from "@agentrail/effectors";
 import { createGitHubClient } from "@agentrail/github";
 import type { DirectoryView, RunView, WorkItemRequest } from "@agentrail/workflow";
 import { describe, expect, it } from "vitest";
@@ -62,6 +62,8 @@ function setup() {
   const writes: string[] = [];
   const tasks: WorkItemRequest[] = [];
   const flags = {
+    status: 0,
+    rateLimited: false,
     different: false,
     truncated: false,
     allowed: true,
@@ -74,6 +76,7 @@ function setup() {
   const states = new Map<number, string>();
   const github = createGitHubClient({
     baseUrl: "https://api.example.com",
+    maxRetries: 0,
     tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-draft" }) },
     fetch: async (url, init) => {
       if (url.pathname.includes("/git/trees/")) {
@@ -95,6 +98,11 @@ function setup() {
       const p = threadPull(n === 7 ? original : latest);
       if (!p) throw Error("no draft");
       if (init.method === "PATCH") {
+        if (flags.status)
+          return Response.json(
+            { message: flags.rateLimited ? "rate limit exceeded" : "update refused" },
+            { status: flags.status },
+          );
         const state = JSON.parse(String(init.body)).state;
         states.set(n, state);
         writes.push(`draft ${n} ${state}`);
@@ -115,8 +123,12 @@ function setup() {
     },
   });
   const service = threadActions({
-    github,
-    login,
+    drafts: threadPulls({
+      client: github,
+      botLogin: login,
+      owner: "acme",
+      runBaseUrl: "https://factory.invalid",
+    }),
     webBaseUrl: "https://factory.invalid",
     admitsGitHub: async (source, name, actor) =>
       source === "comments" && name === repo && actor.id === (flags.renamed ? 99 : 23),
@@ -293,4 +305,19 @@ it("asks for a target before trying to authorize an unbound action", async () =>
         )
       ).message,
     ).toContain("Which run");
+});
+
+it("ends permanent draft refusals and retries unavailable GitHub requests", async () => {
+  const { service, turn, flags, writes } = setup();
+  const close = () => service.execute(turn, route, { action: "close", pull: 7, message: "close" });
+  for (const status of [403, 404, 410, 422]) {
+    flags.status = status;
+    expect(await close()).toMatchObject({ refused: true });
+  }
+  flags.rateLimited = true;
+  for (const status of [403, 429, 503]) {
+    flags.status = status;
+    await expect(close()).rejects.toThrow();
+  }
+  expect(writes).toEqual([]);
 });

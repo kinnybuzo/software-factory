@@ -2,12 +2,13 @@ import type { EffectGuarantee, Effector, EffectResult } from "@agentrail/workflo
 import { type Context, type EffectorsOptions, fail } from "./github.ts";
 import { merge } from "./merge.ts";
 import { comment, markReady, openPull, revert } from "./pulls.ts";
+import { bindThreadPulls } from "./thread-pulls.ts";
 
 export type { EffectorsOptions } from "./github.ts";
 
 type Handler = (context: Context) => Promise<EffectResult>;
 
-export function createEffectors(options: EffectorsOptions): Effector[] {
+function registry(options: EffectorsOptions) {
   const pending = new Map<string, Promise<EffectResult>>();
   function register(
     name: string,
@@ -80,6 +81,17 @@ export function createEffectors(options: EffectorsOptions): Effector[] {
     };
   }
 
+  return register;
+}
+
+// Share the native GitHub request checks and serialization. A draft binding
+// comes from an authorized coordinator turn, never workflow stage parameters.
+export function threadPulls(options: EffectorsOptions) {
+  return bindThreadPulls(options, registry(options));
+}
+
+export function createEffectors(options: EffectorsOptions): Effector[] {
+  const register = registry(options);
   // What a repeated delivery may do (ADR-0018). GitHub refuses a second open pull request per
   // head and base, but not one after the first was closed, so opening one is a lookup: its
   // lookup finds this effect's pull request in any state. A merge is guarded by the head SHA, and
@@ -106,4 +118,4 @@ export { createGitLabEffectors } from "./gitlab.ts";
 export * from "./pm/index.ts";
 export * from "./sre/index.ts";
 
-export { type ThreadPull, threadPull, threadPulls } from "./thread-pulls.ts";
+export { type ThreadPull, threadPull } from "./thread-pulls.ts";

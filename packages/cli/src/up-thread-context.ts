@@ -9,8 +9,45 @@ export type Target =
 export const clean = (s: string) =>
   redact(s)
     .replace(/\b(?:xox[baprs]|xapp)-[\w-]+/gi, "[redacted]")
-    .replace(/\p{Cc}/gu, (c) => (c === "\n" ? c : " "))
+    .replace(/\p{Cc}/gu, (c) => (c === "\n" || c === "\t" ? c : " "))
     .trim();
+// Keep inline and fenced code copyable. Slack decodes its three control
+// entities even in code. GitHub preserves literal entities in code.
+export function threadText(kind: Target["kind"], message: string) {
+  const slack = kind === "slack";
+  const prose = (s: string) => {
+    const safe = s.replace(/@/g, "@\u200b");
+    return slack
+      ? safe.replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
+      : safe.replace(/<(?=[a-zA-Z/!?])/g, "&lt;");
+  };
+  let fence: string | undefined;
+  const text = clean(message)
+    .split("\n")
+    .map((line) => {
+      const mark = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (fence) {
+        if (mark?.[1]?.startsWith(fence) && !mark[2]?.trim()) fence = undefined;
+        return line;
+      }
+      if (mark?.[1] && (!slack || mark[1][0] === "`")) {
+        fence = mark[1];
+        return line;
+      }
+      let start = 0,
+        out = "";
+      for (const match of line.matchAll(/(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)/g)) {
+        out += prose(line.slice(start, match.index)) + match[0];
+        start = match.index + match[0].length;
+      }
+      return out + prose(line.slice(start));
+    })
+    .join("\n");
+  return slack
+    ? text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+    : text;
+}
+
 export const human = (v: unknown): v is Record<string, unknown> =>
   !!v && typeof v === "object" && !Array.isArray(v);
 const asRows = (v: unknown) =>
@@ -99,7 +136,13 @@ export function threadContext(o: {
     const cmd = (event as GitHubCommentObservation).command;
     return githubUploads(
       `${t.repo}/${kind}/comments/${id}`,
-      cmd?.kind === "reply" ? cmd.text : (event.body ?? ""),
+      // For a bare command event.body falls back to the issue description.
+      // Its uploads belong to the issue and are admitted by history() only.
+      cmd?.kind === "run"
+        ? (cmd.instructions ?? "")
+        : cmd?.kind === "reply"
+          ? cmd.text
+          : (event.body ?? ""),
     );
   }
   async function history(

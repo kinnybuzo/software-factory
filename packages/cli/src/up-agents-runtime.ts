@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { RejectionNotice, reader } from "@agentrail/intake";
 import { blobPolicies, type TeamOptions } from "@agentrail/server";
@@ -369,10 +370,14 @@ export async function startAgentsRuntime(
     );
   const channelCoordinator = routed(coordinator, engine, gate);
   const { threads, botUser, optedIn } = config;
-  const threadWorkflow = threads.workflow;
-  if (threads.attachments && threads.attachments !== "off" && config.web !== "https://github.com")
+  const acceptFiles = threads?.attachments && threads.attachments !== "off";
+  if (acceptFiles && plan && optedIn.size)
+    warn(
+      "Thread uploads require workers that advertise attachment support. Jobs with files wait until a compatible worker connects.",
+    );
+  if (acceptFiles && config.web !== "https://github.com")
     warn("GitHub attachments require github.com. Enterprise image origins are not configured.");
-  const chats = threadWorkflow
+  const chats = threads?.workflow
     ? conversations({
         ...(threads.results && threads.results !== "off" ? { resultsUrl: webBaseUrl } : {}),
         previews: threads.results === "previews",
@@ -381,15 +386,12 @@ export async function startAgentsRuntime(
         enabled: (id) => optedIn.has(id),
         recordIntake: channelCoordinator.recordIntake,
         comment,
-        audit: source,
         githubUploads: config.web === "https://github.com",
         sync: () => source.sync(),
-        ...(threads.attachments && threads.attachments !== "off"
-          ? { uploads: threadFiles(input.stateDir) }
-          : {}),
+        ...(acceptFiles ? { uploads: threadFiles(input.stateDir) } : {}),
         stateDir: input.stateDir,
         now,
-        workflow: threadWorkflow,
+        workflow: threads.workflow,
         ...(plan && threads.actions
           ? {
               actions: {
@@ -414,6 +416,7 @@ export async function startAgentsRuntime(
         web: config.web,
         github: config.github,
         login: bot.login,
+        repoOwner: config.repoOwner,
         runs: engine,
         blobs: {
           async get(hash) {
@@ -517,10 +520,7 @@ export async function startAgentsRuntime(
         },
         // Startup's replay of pending admissions isn't new input: the gate is still closed, and
         // the store's authority was checked before this (P2-R3f H1).
-        replay: {
-          ...githubCommentCoordinator(coordinator, engine),
-          ...(chats ? { threads: chats.handler(coordinator) } : {}),
-        },
+        replay: githubCommentCoordinator(coordinator, engine),
         directory,
       });
   } catch (error) {
@@ -723,9 +723,12 @@ export async function startAgentsRuntime(
       if (intake || reviews || pushIntake)
         loops.push(every(rt.intervalMs ?? 30_000, pollAll, warn));
       loops.push(every(rt.pollMs ?? 1000, watchRuns, warn));
-      const pruneInputs = async () => threadFiles(input.stateDir).prune(now());
-      await pruneInputs().catch(() => warn("Thread input cleanup deferred"));
-      loops.push(every(86400_000, pruneInputs, warn));
+      // An earlier opt-in may have left bytes to expire after disabling uploads.
+      if (acceptFiles || existsSync(join(input.stateDir, "thread-inputs"))) {
+        const pruneInputs = async () => threadFiles(input.stateDir).prune(now());
+        await pruneInputs().catch(() => warn("Thread input cleanup deferred"));
+        loops.push(every(86400_000, pruneInputs, warn));
+      }
       if (chats) {
         for (const kind of ["github", "slack"] as const)
           loops.push(every(2000, () => chats.pollProvider(kind), warn));

@@ -45,9 +45,16 @@ describe("factory up GitHub comment intake", () => {
     const records: IntakeEventReceivedPayload[] = [];
     const wiring = wireIntake({
       stateDir,
-      sources: [{ id: sourceId, type: "github.issue_comment", filter: { repo }, workflow: "fix" }],
+      sources: [
+        {
+          id: sourceId,
+          type: "github.issue_comment",
+          conversations: true,
+          filter: { repo },
+          workflow: "fix",
+        },
+      ],
       sourceSecrets: [],
-      conversations: true,
       github: {
         host: "github.example",
         baseUrl: api,

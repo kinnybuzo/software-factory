@@ -8,6 +8,7 @@ import {
   claudeCodeProtocol,
   codexProtocol,
   findRawCredentials,
+  inputAccessWarning,
   MODEL_PROXY_PLACEHOLDER_KEY,
   OPENCODE_EXEC_CAPABILITIES,
   opencodeProtocol,
@@ -305,4 +306,21 @@ it("exposes the staged input directory without expanding the read-only tool list
     "/workspace/inputs/**": "allow",
   });
   expect(codexProtocol().invocation(command).args).toContain("workspace-write");
+  for (const harness of ["pi", "claude-code", "codex", "opencode", "gemini"] as const)
+    expect(inputAccessWarning(harness, spec)).toBeUndefined();
+  expect(inputAccessWarning("acp", spec)).toContain("may not have access");
+  expect(inputAccessWarning("acp", base)).toBeUndefined();
+  const path = (inputDir: string) => ({ ...spec, isolation: { ...spec.isolation, inputDir } });
+  expect(inputAccessWarning("gemini", path("/one,/two"))).toBeDefined();
+  expect(inputAccessWarning("opencode", path("/other/*"))).toBeDefined();
+  const denied = {
+    ...spec,
+    permissions: { ...permissions, denyTools: ["Read", "external_directory"] },
+  };
+  expect(inputAccessWarning("opencode", denied)).toBeDefined();
+  expect(inputAccessWarning("pi", denied)).toBeDefined();
+  const restricted = opencodeProtocol().invocation({ ...command, spec: denied });
+  expect(
+    JSON.parse(restricted.env.OPENCODE_CONFIG_CONTENT ?? "{}").permission.external_directory,
+  ).toBe("deny");
 });

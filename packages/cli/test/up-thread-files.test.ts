@@ -220,3 +220,23 @@ it("pins files to the target owner and expires only the private input cache", as
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it("reports inaccessible GitHub files without forwarding installation credentials", async () => {
+  const [file] = githubUploads(comment, `[facts](${upload})`);
+  if (!file) throw Error("missing file");
+  const requests: unknown[] = [];
+  const result = await downloadUpload(
+    {
+      github,
+      transport: async (url, init) => {
+        requests.push([url.href, new Headers(init?.headers).has("authorization"), init?.redirect]);
+        return new Response(null, { status: 404 });
+      },
+    },
+    file,
+    500,
+    new AbortController().signal,
+  );
+  expect(requests).toEqual([[upload, false, "manual"]]);
+  expect(result).toMatchObject({ unavailable: "inaccessible" });
+});

@@ -51,7 +51,6 @@ Each effector declares what a repeated delivery may do (`Effector.guarantee`, AD
 | Effector | Guarantee | Why |
 | --- | --- | --- |
 | `github.open_pull_request` | `lookup` | GitHub refuses a second open PR for a head and base, but not one after the first was closed. The lookup finds the PR carrying this effect's marker in any state, closed included |
-| `github.set_draft_state` | `lookup` | Coordinator-bound only. Rechecks owner, repository, head, ref, draft state and authority before a change and verifies the response. |
 | `github.comment` | `lookup` | It looks for its marker before posting; GitHub has no conditional create |
 | `github.revert` | `lookup` | It looks for a PR carrying its marker, newest first back to the original merge |
 | `github.mark_ready` | `idempotent` | It sets a state |
@@ -66,4 +65,6 @@ until a person retries it under the same key. An effector that requires approval
 The shared [workflow contract](../workflow/src/contract.ts) defines the request,
 result, and approval binding.
 
-For a line reply, `github.comment` uses `reviewCommentId` and matches the bot marker on that root. It cannot combine review replies with issue status updates. The draft-state effector is scoped to one authorized conversation binding and is unavailable as a general workflow operation. The coordinator records its request and outcome on `thread-actions`.
+For a line reply, `github.comment` uses `reviewCommentId` and matches the bot marker on that root. It cannot combine review replies with issue status updates.
+
+The coordinator binds the internal `github.set_draft_state` helper to one authorized conversation. It uses the same registry for owner and key validation and per-key serialization. It looks up the live draft before a change and verifies the response. Workflows cannot request arbitrary draft changes. The coordinator records the request and its disposition through `recordIntake`. Only the engine records workflow effect outcomes.

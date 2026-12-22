@@ -294,7 +294,13 @@ it("admits tagged webhook and polling duplicates once and drains after a restart
     expect(permission).toHaveBeenCalledTimes(1);
     expect(applied).not.toHaveBeenCalled();
     jobs.clear();
-    await intake.resumePending(coordinator, openPushAdmissionStore(dir));
+    const startup = {
+      ...coordinator,
+      recordIntake: async () => {
+        throw Error("deferred replay bypassed the live coordinator");
+      },
+    };
+    await intake.resumePending(startup, openPushAdmissionStore(dir), coordinator);
     expect(jobs.size).toBe(1);
     for (const resume of jobs.values()) expect(await resume()).toBe(true);
     expect(applied).toHaveBeenCalledTimes(1);

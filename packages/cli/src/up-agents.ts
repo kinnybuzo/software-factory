@@ -207,7 +207,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     join(input.stateDir, existsSync(join(input.stateDir, "replica.sqlite")) ? "blobs" : "evidence"),
   );
   let triageTitle: ((runId: string) => Promise<string | undefined>) | undefined;
-  if (config.threads.workflow && config.threads.triage && config.threads.triage !== "off") {
+  if (config.threads?.workflow && config.threads.triage && config.threads.triage !== "off") {
     triageTitle = source.useTriageTitles?.(async (hash) => {
       const blob = await blobs.get(hash);
       return blob ? slackTriageTitle(blob.content) : undefined;
@@ -511,7 +511,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   }
   const threadInputs = threadFiles(input.stateDir);
   const attachments =
-    config.threads.workflow && config.threads.attachments && config.threads.attachments !== "off"
+    config.threads?.workflow && config.threads.attachments && config.threads.attachments !== "off"
       ? threadInputs.resolver({
           github,
           transport,

@@ -2,18 +2,40 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ApprovalInboxItem } from "@agentrail/contracts";
+import { type ApprovalInboxItem, validateRef } from "@agentrail/contracts";
 import { createEffectors } from "@agentrail/effectors";
 import { createGitHubClient } from "@agentrail/github";
 import type { GitHubCommentObservation, IntakeObservation } from "@agentrail/intake";
 import { parseGitHubCommentCommand } from "@agentrail/intake";
 import { type ApprovalLookup, approvalCard, type SlackWebApi, threadEvent } from "@agentrail/slack";
-import type { RunView, WorkItemRequest } from "@agentrail/workflow";
+import {
+  createCoordinator,
+  memoryBlobStore,
+  memoryStore,
+  type RunView,
+  SIMULATED,
+  simpleApprovalPolicies,
+  simpleBudgetPolicy,
+  type WorkItemRequest,
+  workflowEngine,
+} from "@agentrail/workflow";
 import { describe, expect, it } from "vitest";
 import { conversations, slackTriageTitle } from "../src/up-conversations.ts";
 
-import { boundedContext, patchContext } from "../src/up-thread-context.ts";
+import { boundedContext, patchContext, threadText } from "../src/up-thread-context.ts";
 
+it("keeps literal code and redacts credentials while escaping mentions in prose", () => {
+  const code = "`Array<string>` and ``@pkg/name``\n```tsx\n@Override\n<div>**literal**</div>\n```";
+  expect(threadText("github", code)).toBe(code);
+  expect(threadText("slack", code).replaceAll("&lt;", "<").replaceAll("&gt;", ">")).toBe(code);
+  for (const kind of ["github", "slack"] as const) {
+    const reply = threadText(kind, "`test-token-abcdef` @here <@U1> <!-- forged -->");
+    expect(reply).not.toContain("test-token");
+    expect(reply).not.toContain("@here");
+    expect(reply).not.toContain("<@U1>");
+    expect(reply).not.toContain("<!-- forged");
+  }
+});
 const dashboard = "https://factory.example";
 const postTs = "1700000099.000101";
 const root = "1700000000.000100";
@@ -164,6 +186,8 @@ function fixture(options?: {
   feedback?: Partial<SlackWebApi>;
   approvals?: ApprovalLookup;
   answer?: string;
+  sync?: () => Promise<unknown>;
+  recordIntake?: Parameters<typeof conversations>[0]["recordIntake"];
 }) {
   const stateDir = mkdtempSync(join(tmpdir(), "sf-threads-"));
   const posts: Parameters<SlackWebApi["postMessage"]>[0][] = [];
@@ -191,6 +215,8 @@ function fixture(options?: {
   const make = (github = {} as Parameters<typeof conversations>[0]["github"]) =>
     conversations({
       stateDir,
+      ...(options?.sync && { sync: options.sync }),
+      ...(options?.recordIntake && { recordIntake: options.recordIntake }),
       comment: createEffectors({
         client: github,
         owner: "example",
@@ -217,6 +243,7 @@ function fixture(options?: {
         : {}),
       web: "https://example.invalid",
       login: "example[bot]",
+      repoOwner: "example",
       runs: { active: async () => Object.keys(runs), view: async (id) => runs[id] ?? null },
       blobs: {
         get: async () => ({
@@ -262,13 +289,13 @@ function fixture(options?: {
         attempts: {},
         lastEventId: "turn-1",
         template: { name: w.workflow },
-        workItem: { ...w, id: "w1" },
+        workItem: { ...w, id: "w_1" },
         status: "succeeded",
         effects: {},
         current: { kind: "none" },
         artifacts: { answer: { type: "text/markdown", hash: "sha256:abc", sizeBytes: 15 } },
       } as unknown as RunView;
-      return { ok: true, value: { workItemId: "w1", runId: "r1", duplicate: false } };
+      return { ok: true, value: { workItemId: "w_1", runId: "r1", duplicate: false } };
     },
     act: async (id, action) => {
       actions.push(`${id} ${JSON.stringify(action)}`);
@@ -1002,7 +1029,39 @@ it("leaves GitHub run instructions, native actions and Slack slash commands on t
 
 for (const channel of ["slack", "github", "inline"] as const) {
   it(`binds natural ${channel} follow-ups to the blocked run and dispatches once on recovery`, async () => {
+    let now = 1700000400000,
+      lostReply = true;
+    const store = memoryStore();
+    const coordinator = createCoordinator({
+      engine: workflowEngine({
+        store,
+        node: "test",
+        clock: () => now,
+        blobs: memoryBlobStore(),
+        identity: { owner: SIMULATED.owner, agent: SIMULATED.agent },
+        approvals: simpleApprovalPolicies(),
+        budget: simpleBudgetPolicy(),
+        effectors: [],
+      }),
+      factory: { workflows: [], intake: [], get: () => undefined },
+      estimator: {
+        estimate() {
+          throw Error("Unexpected estimate");
+        },
+      },
+    });
     const f = fixture({
+      now: () => now,
+      warn: (message) => expect(message).toContain("Could not record interpreted action"),
+      recordIntake: async (payload) => {
+        const recorded = await coordinator.recordIntake(payload);
+        // Simulate losing the acknowledgement after committing the outcome.
+        if (payload.reason === "interpreted_accepted" && lostReply) {
+          lostReply = false;
+          return { ok: false, error: { code: "unavailable", message: "offline" } };
+        }
+        return recorded;
+      },
       dispatch: true,
       triage: true,
       answer: JSON.stringify({ action: "retry", message: "try again", pull: 7 }),
@@ -1109,8 +1168,21 @@ for (const channel of ["slack", "github", "inline"] as const) {
         intent: { type: "meta/thread_action", hash: "sha256:abc", sizeBytes: 75 },
       } as unknown as RunView["artifacts"];
       await f.make(github).poll();
+      expect(lostReply).toBe(false);
+      now += 310000;
+      await f.make(github).poll();
       await f.make(github).poll();
       expect(f.actions).toEqual(['r_original {"kind":"retry"}']);
+      const history = await store.transaction((tx) => tx.history());
+      const records = history
+        .filter((e) => e.type === "intake.event_received")
+        .map((e) => e.payload);
+      expect(records).toMatchObject([
+        { reason: "interpreted_request", outcome: "matched" },
+        { reason: "interpreted_accepted", outcome: "matched" },
+      ]);
+      expect(JSON.stringify(records)).not.toContain("give that another go");
+      expect(history.some((e) => e.type.startsWith("effect."))).toBe(false);
     } finally {
       f.close();
     }
@@ -1340,6 +1412,13 @@ it("announces one draft across a blocked and resumed run", async () => {
       v.status = status;
       await c.poll();
     }
+    Object.assign(v, { current: { kind: "question", questionId: "q", question: "Which one?" } });
+    const next = f.work("answer");
+    const reply = await h.prepare({ ...f.event, fields: { ...f.event.fields, plain: true } }, next);
+    if (!reply || reply.mode !== "answer") throw Error("answer");
+    await h.apply(reply, next);
+    Object.assign(v, { current: { kind: "none" }, lastEventId: "answered" });
+    await f.make().poll();
     expect(f.posts.map((m) => m.text.split("\n")[0])).toEqual([
       "I opened a draft for review.",
       "Work is paused. Check the blocked stage in AgentRail.",
@@ -1372,6 +1451,165 @@ it("reports a stale answer to the requester", async () => {
     await f.make().poll();
     expect(f.posts.filter((m) => m.text.includes("stale_binding"))).toHaveLength(1);
     expect(f.actions).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+it("admits a quick reply in the pending thread before history or submission completes", async () => {
+  const f = fixture();
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = f.work("first");
+    const turn = await h.prepare(f.event, w);
+    if (!turn || !c.slack) throw Error("turn");
+    expect(threadEvent(msg, "T01", c.slack)).toBeUndefined();
+    h.defer?.("first", async () => (await h.apply(turn, w)).ok, "slack", {
+      address: turn.address,
+      owner: w.requester.id,
+      repo: "example/test",
+    });
+    expect(threadEvent(msg, "T01", c.slack)?.plain).toBe(true);
+    expect(threadEvent(msg, "T02", c.slack)).toBeUndefined();
+    const follow = {
+      ...f.event,
+      title: "It began yesterday",
+      fields: { ...f.event.fields, plain: true },
+    };
+    expect(await h.prepare(follow, f.work("next"))).toMatchObject({ address: turn.address });
+    expect(await h.prepare(follow, { ...f.work("other"), repo: "example/other" })).toBe(false);
+    expect(Object.keys(f.runs)).toEqual([]);
+    await c.poll();
+    expect(f.current().runId).toBe("r1");
+  } finally {
+    f.close();
+  }
+});
+
+it("records a permanent submission refusal once and delivers a receipt without a run", async () => {
+  let submissions = 0;
+  const records: string[] = [];
+  const f = fixture({
+    recordIntake: async (payload) => {
+      expect(validateRef("events.schema.json#/$defs/IntakeEventReceivedPayload", payload).ok).toBe(
+        true,
+      );
+      records.push(`${payload.outcome}:${payload.reason}`);
+      return { ok: true, value: undefined };
+    },
+  });
+  try {
+    const sender = {
+      ...f.sender,
+      submitWorkItem: async () => {
+        submissions++;
+        return {
+          ok: false as const,
+          error: { code: "team_policy_refused", message: "private detail" },
+        };
+      },
+    };
+    const h = f.make().handler(sender),
+      w = f.work("first");
+    const turn = await h.prepare(f.event, w);
+    if (!turn) throw Error("turn");
+    expect((await h.apply(turn, w)).ok).toBe(true);
+    const restored = f.make();
+    expect((await restored.handler(sender).apply(turn, w)).ok).toBe(true);
+    await restored.poll();
+    await f.make().poll();
+    expect(submissions).toBe(1);
+    expect(records).toEqual(["rejected:team_policy_refused"]);
+    expect(f.posts).toHaveLength(1);
+    expect(f.posts[0]?.text).toContain("declined");
+    expect(f.posts[0]?.text).not.toContain("private detail");
+  } finally {
+    f.close();
+  }
+});
+
+it("ignores shared sync outages, resets on a quiet poll and recovers past twelve failures", async () => {
+  let now = 1700000400000,
+    offline = true;
+  const f = fixture({
+    now: () => now,
+    warn: () => {},
+    sync: async () => {
+      if (offline) throw Error("offline");
+    },
+  });
+  try {
+    const c = f.make(),
+      h = c.handler(f.sender),
+      w = f.work("first");
+    const turn = await h.prepare(f.event, w);
+    if (!turn) throw Error("turn");
+    await h.apply(turn, w);
+    const v = f.current();
+    delete f.runs.r1;
+    async function tick() {
+      now += 310000;
+      await c.pollProvider("slack");
+    }
+    for (let i = 0; i < 12; i++) await expect(tick()).rejects.toThrow("offline");
+    offline = false;
+    for (let i = 0; i < 11; i++) await tick();
+    f.runs.r1 = { ...v, status: "running" };
+    await tick();
+    delete f.runs.r1;
+    for (let i = 0; i < 11; i++) await tick();
+    expect(f.posts).toHaveLength(0);
+    await tick();
+    await tick();
+    expect(f.posts).toHaveLength(1);
+    expect(f.posts[0]?.text).toContain("retrying");
+    f.runs.r1 = v;
+    await tick();
+    await f.make().poll();
+    expect(f.posts).toHaveLength(2);
+    expect(f.posts[1]?.text).toContain("Three boxes");
+  } finally {
+    f.close();
+  }
+});
+
+it("binds a bare run's issue image to its description and never to the command comment", async () => {
+  const refs: unknown[] = [];
+  const f = fixture({
+    uploads: {
+      bind: (_w, uploads) => {
+        refs.push(...uploads);
+      },
+      inherit: () => {},
+    },
+  });
+  try {
+    const body =
+      "![diagram](https://github.com/user-attachments/assets/00000000-1111-2222-3333-444444444444)";
+    const github = createGitHubClient({
+      baseUrl: "https://api.github.example",
+      tokenProvider: { getToken: async () => ({ ok: true, value: "test-token-actor" }) },
+      fetch: async (url) =>
+        Response.json(url.pathname.endsWith("issues/1") ? { number: 1, title: "Issue", body } : []),
+    });
+    const event: GitHubCommentObservation = {
+      source: { id: "comments", provider: "github", auth: "poll" },
+      actor: { bot: false, identity: { kind: "github", login: "alex", id: 42 } },
+      target: { repo: "example/test", number: 1, kind: "issue" },
+      command: parseGitHubCommentCommand("/factory run", { conversations: true }),
+      deliveryId: "comments:44",
+      externalId: "example/test#1",
+      type: "github.issue_comment",
+      title: "Issue",
+      body,
+      fields: {},
+    };
+    const work = { ...f.work("native"), body, workflow: "dev.issue-to-pr" };
+    expect(await f.make(github).handler(f.sender).prepare(event, work)).toBeUndefined();
+    expect(refs).toEqual([
+      expect.objectContaining({ path: "example/test/issues/1", origin: "issue or PR description" }),
+    ]);
   } finally {
     f.close();
   }

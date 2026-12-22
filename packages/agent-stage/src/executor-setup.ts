@@ -1,3 +1,4 @@
+import { inputAccessWarning } from "@agentrail/harness";
 import type { EgressPolicy, Sandbox, SandboxSpec } from "@agentrail/sandbox";
 import type { AgentStageOutcome, BlobStore } from "@agentrail/workflow";
 import { stageAttachments } from "./attachments.ts";
@@ -198,8 +199,11 @@ export async function run(this: Attempt): Promise<AgentStageOutcome> {
     },
     request.workItem.params,
   );
+  const attachmentWarning = inputAccessWarning(kind, spec.value);
+  if (attachmentWarning) this.notes.push(attachmentWarning);
   const context: PromptContext = {
     request,
+    ...(attachmentWarning && { attachmentWarning }),
     outputs: this.outputs,
     inputs: inputs.value,
     branch: branchName(request),

@@ -87,6 +87,7 @@ export {
   CODEX_EXEC_CAPABILITIES,
   claudeCodeProtocol,
   codexProtocol,
+  inputAccessWarning,
   OPENCODE_EXEC_CAPABILITIES,
   opencodeProtocol,
   PI_EXEC_CAPABILITIES,

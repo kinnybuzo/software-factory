@@ -34,7 +34,6 @@ import { intakeCursor } from "./up-intake-cursor.ts";
 
 type IntakeOptions = Omit<PushIntakeOptions, "adapters"> & {
   stateDir: string;
-  conversations?: boolean;
   hooks?: { serve: Serve; port: number; hostname?: string };
   relays?: readonly { connection: RelayConnection; endpoint: RelayEndpoint }[];
   linear?: LinearInstallation & { sourceId: string; client: LinearClient; poll?: boolean };
@@ -53,7 +52,8 @@ type IntakeRuntime = {
    * What startup's replay of pending admissions goes to (P2-R3f H1). Startup has checked the
    * store's authority, and no listener is open yet, so this is the coordinator itself: the gated
    * one is closed until startup ends, and a pending admission (a delivery refused during the last
-   * shutdown, say) would otherwise stop every start. Default: `coordinator`.
+   * shutdown, say) would otherwise stop every start. Deferred thread work runs after startup
+   * and always goes through the live coordinator. Default: `coordinator`.
    */
   replay?: IntakeCoordinator;
   directory: () => RequesterDirectory | Promise<RequesterDirectory>;
@@ -102,7 +102,7 @@ export function wireIntake(options: IntakeOptions) {
     throw Error("GitHub comment sources need a GitHub connection");
   const commentOptions = github?.botLogin ? { botLogin: github.botLogin } : {};
   const enabled = (s: WorkSourceConfig) =>
-    (s.conversations ?? options.conversations) === true &&
+    s.conversations === true &&
     (typeof s.filter?.repo === "string" || Array.isArray(s.filter?.labels));
   const adapters: Record<string, PushAdapter> = Object.create(null);
   if (linear) adapters[linear.sourceId] = createLinearSessionAdapter(linear);
@@ -181,7 +181,7 @@ export function wireIntake(options: IntakeOptions) {
   async function start({ coordinator, replay, directory }: IntakeRuntime) {
     const stop = new AbortController();
     const store = openPushAdmissionStore(join(stateDir, "push-admission"));
-    const replayed = await intake.resumePending(replay ?? coordinator, store);
+    const replayed = await intake.resumePending(replay ?? coordinator, store, coordinator);
     if (!replayed.ok) throw Error("Could not replay pending push intake");
 
     // One entry per configured source. Keep diagnostics local to this process.

@@ -1,6 +1,5 @@
 import type { Identity, Principal } from "@agentrail/contracts";
-import { threadPull, threadPulls } from "@agentrail/effectors";
-import type { GitHubClient } from "@agentrail/github";
+import { threadPull, type threadPulls } from "@agentrail/effectors";
 import type {
   BlobStore,
   Coordinator,
@@ -25,8 +24,7 @@ export type ThreadActions = {
 };
 type Services = ThreadActions & {
   uploads?: Pick<ThreadFiles, "bind" | "inherit">;
-  github: GitHubClient;
-  login: string;
+  drafts: ReturnType<typeof threadPulls>;
   runs: Pick<WorkflowEngine, "view">;
   restricted: (id: string) => Promise<boolean>;
 };
@@ -85,7 +83,7 @@ const stopped = (message: string): Receipt => ({ message, refused: true });
 const changed = "The linked run or PR has changed. Please check its current state and ask again.";
 const denied = "I couldn't verify permission for this operation. No action was dispatched.";
 export function threadActions(o: Services) {
-  const pulls = threadPulls(o.github, o.login);
+  const pulls = o.drafts;
   async function changeDraft(v: RunView, ...args: Parameters<typeof pulls.setState>) {
     const effect = pulls.setState(...args);
     const result = await effect.apply(
