@@ -319,9 +319,16 @@ export function opencodeProtocol(options: OpenCodeProtocolOptions = {}): ExecPro
         share: "disabled",
         permission: opencodePermissionConfig(spec.permissions, spec.isolation?.inputDir),
       };
-      if (spec.modelProxy) {
+      // OpenCode appends /messages. The shared Anthropic proxy base omits /v1 for Claude Code.
+      let baseURL = spec.modelProxy?.baseUrl;
+      const proxy = baseURL && !openAiProxy ? URL.parse(baseURL) : null;
+      if (proxy && /\/anthropic\/?$/.test(proxy.pathname)) {
+        proxy.pathname = proxy.pathname.replace(/\/?$/, "/v1");
+        baseURL = proxy.href;
+      }
+      if (baseURL) {
         const providerConfig: Record<string, unknown> = {
-          options: { baseURL: spec.modelProxy.baseUrl },
+          options: { baseURL },
         };
         if (isLocalOpenAiProxy(spec) && catalogModelId) {
           providerConfig.models = { [catalogModelId]: { name: catalogModelId } };
@@ -340,12 +347,12 @@ export function opencodeProtocol(options: OpenCodeProtocolOptions = {}): ExecPro
         env.OPENCODE_CONFIG_DIR = spec.isolation.configDir;
         env.XDG_DATA_HOME = `${spec.isolation.configDir.replace(/(^|[^/])\/+$/, "$1")}/data`;
       }
-      if (spec.modelProxy) {
+      if (baseURL) {
         if (openAiProxy) {
-          env.OPENAI_BASE_URL = spec.modelProxy.baseUrl;
+          env.OPENAI_BASE_URL = baseURL;
           env.OPENAI_API_KEY = MODEL_PROXY_PLACEHOLDER_KEY;
         } else {
-          env.ANTHROPIC_BASE_URL = spec.modelProxy.baseUrl;
+          env.ANTHROPIC_BASE_URL = baseURL;
           env.ANTHROPIC_API_KEY = MODEL_PROXY_PLACEHOLDER_KEY;
         }
       }

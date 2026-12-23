@@ -229,7 +229,7 @@ describe("triage", () => {
   for (const harness of ["opencode", "pi"] as const) {
     for (const [vendor, id, route] of [
       ["openai", "qwen2.5-coder:7b", "openai/v1"],
-      ["anthropic", "claude-sonnet-5-5", "anthropic"],
+      ["anthropic", "claude-sonnet-5-5", harness === "opencode" ? "anthropic/v1" : "anthropic"],
     ] as const) {
       test(`routes ${harness} through the selected ${vendor} proxy`, async () => {
         const model = `${vendor}/${id}`;

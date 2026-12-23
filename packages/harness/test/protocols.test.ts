@@ -115,7 +115,7 @@ describe("OpenCode invocation", () => {
     expect(inv.env.XDG_DATA_HOME).toBe("/run/opencode/data");
     expect(inv.env.OPENCODE_DISABLE_PROJECT_CONFIG).toBe("true");
     expect(inv.env.OPENCODE_DISABLE_CLAUDE_CODE).toBe("true");
-    expect(inv.env.ANTHROPIC_BASE_URL).toBe("http://proxy:1/anthropic");
+    expect(inv.env.ANTHROPIC_BASE_URL).toBe("http://proxy:1/anthropic/v1");
     expect(inv.env.ANTHROPIC_API_KEY).toBe(MODEL_PROXY_PLACEHOLDER_KEY);
     expect(findRawCredentials(inv.env)).toEqual([]);
     const inline = JSON.parse(inv.env.OPENCODE_CONFIG_CONTENT ?? "{}");
@@ -124,8 +124,26 @@ describe("OpenCode invocation", () => {
       bash: { "*": "allow", "git push *": "deny" },
     });
     expect(inline.provider).toEqual({
-      anthropic: { options: { baseURL: "http://proxy:1/anthropic" } },
+      anthropic: { options: { baseURL: "http://proxy:1/anthropic/v1" } },
     });
+  });
+
+  it("versions only the unversioned Anthropic proxy route", () => {
+    for (const [route, expected] of [
+      ["nested/anthropic/", "nested/anthropic/v1"],
+      ["anthropic/v1", "anthropic/v1"],
+      ["custom", "custom"],
+      ["custom?path=/anthropic", "custom?path=/anthropic"],
+    ]) {
+      const { env } = opencodeProtocol().invocation({
+        spec: { ...base, modelProxy: { baseUrl: `http://proxy:1/${route}` } },
+        prompt: "p",
+      });
+      expect(env.ANTHROPIC_BASE_URL).toBe(`http://proxy:1/${expected}`);
+      expect(
+        JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}").provider.anthropic.options.baseURL,
+      ).toBe(env.ANTHROPIC_BASE_URL);
+    }
   });
 
   it("translates allowlist mode into deny-by-default OpenCode permissions", () => {
