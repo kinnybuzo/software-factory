@@ -17,6 +17,7 @@ import {
   type Coordinator,
   type EffectAmbiguityMs,
   finalSubmissionErrors,
+  LIVE_GUIDANCE_CHARS,
   pullNumberOf,
   type RunView,
   TERMINAL,
@@ -47,6 +48,7 @@ import type { ThreadFiles } from "./up-thread-files.ts";
 import {
   type ResultReceipt,
   resultFiles,
+  selectedResults,
   shareResults,
   threadResult,
 } from "./up-thread-results.ts";
@@ -325,17 +327,37 @@ export function conversations(o: Options) {
     )
       return false;
     if (one && (await o.restricted(one.runId))) return false;
-    if (!dispatcher && !explicit && one?.current.kind === "question") {
+    // Exact choices belong to the pending question. Free prose may be a side question.
+    const answer =
+      one?.current.kind === "question" &&
+      (!dispatcher ||
+        (open.length === 1 && !uploads.length && one.current.options?.includes(text)));
+    // Only continue the requester's own live session in the thread that started it.
+    const lease =
+      dispatcher &&
+      open.length === 1 &&
+      one?.status === "running" &&
+      one.current.kind === "agent" &&
+      one.current.phase === "leased" &&
+      !uploads.length &&
+      text.length <= LIVE_GUIDANCE_CHARS &&
+      one.workItem.requester.id === work.requester.id &&
+      participants.some((e) => !e.done && e.run === one.runId && e.owner === work.requester.id)
+        ? one.current.lease
+        : undefined;
+    if (!explicit && one && (answer || lease)) {
       work.workflow = one.template.name;
       o.uploads?.bind(work, uploads, one.workItem.id);
       return {
-        mode: "answer",
+        mode: lease ? "guide" : "answer",
         identity,
         address,
         text,
         runId: one.runId,
         ...message,
-        questionId: one.current.questionId,
+        ...(dispatcher && target.kind === "github" && { sourceId: event.source.id }),
+        ...(lease && { leaseId: lease.leaseId }),
+        ...(one.current.kind === "question" && { questionId: one.current.questionId }),
         workItemId: one.workItem.id,
       };
     }
@@ -456,15 +478,36 @@ export function conversations(o: Options) {
         let id = turn.runId;
         if (id) {
           const via = turn.identity.kind === "slack" ? "slack" : "github_review";
-          const r = await sender.act(
-            id,
-            turn.questionId
-              ? { kind: "answer", questionId: turn.questionId, text: turn.text }
-              : { kind: "guide", message: turn.text, live: "next_turn" },
-            work.requester,
-            key,
-            { channel: via, authenticatedBy: turn.identity },
-          );
+          // Deferred GitHub replies must still pass source admission when delivered.
+          const denied =
+            turn.sourceId &&
+            turn.identity.kind === "github" &&
+            !(
+              work.repo &&
+              turn.identity.id &&
+              (await o.actions?.admitsGitHub?.(turn.sourceId, work.repo, turn.identity))
+            );
+          const current = turn.leaseId ? (await o.runs.view(id))?.current : undefined;
+          const stale =
+            turn.leaseId && (current?.kind !== "agent" || current.lease?.leaseId !== turn.leaseId);
+          const r =
+            denied || stale
+              ? {
+                  ok: false as const,
+                  error: {
+                    code: denied ? "not_eligible" : "stale_binding",
+                    message: "The reply is no longer applicable.",
+                  },
+                }
+              : await sender.act(
+                  id,
+                  turn.questionId
+                    ? { kind: "answer", questionId: turn.questionId, text: turn.text }
+                    : { kind: "guide", message: turn.text, live: "next_turn" },
+                  work.requester,
+                  key,
+                  { channel: via, authenticatedBy: turn.identity },
+                );
           if (!r.ok && r.error.code !== "duplicate") {
             if (!terminalRefusals.has(r.error.code)) return r;
             const refusal = await o.recordIntake?.({
@@ -481,7 +524,7 @@ export function conversations(o: Options) {
               at: o.now(),
               refusedReply: true,
               receipt: {
-                message: `The run could not accept that reply (${r.error.code}). Please check its current question.`,
+                message: `The run could not accept that reply (${r.error.code}). Please check its current stage.`,
                 refused: true,
               },
             };
@@ -585,15 +628,26 @@ export function conversations(o: Options) {
       v.template.name === o.workflow && v.status === "succeeded"
         ? Object.keys(v.artifacts).find((k) => v.artifacts[k]?.type === "meta/thread_result")
         : undefined;
-    const result = resultName
-      ? await threadResult(v, resultName, o.blobs, o.resultsUrl)
-      : undefined;
     const intentName = Object.keys(v.artifacts).find(
       (k) => v.artifacts[k]?.type === "meta/thread_action",
     );
     const actionTurn = v.template.name === o.workflow && (e.route || intentName);
     const intent =
       !resultName && actionTurn && intentName ? await readIntent(v, o.blobs) : undefined;
+    const selected = v.status === "succeeded" && intentName && intent?.selection;
+    const result = resultName
+      ? await threadResult(v, resultName, o.blobs, o.resultsUrl)
+      : selected
+        ? await selectedResults(
+            v,
+            intentName,
+            o.blobs,
+            o.resultsUrl,
+            intent.message,
+            selected.outputs.map((o) => o.name),
+            selected.share,
+          )
+        : undefined;
     if (dispatcher && e.replaces && (!e.retired || e.auditPending) && pr && approval) {
       const old = e.replaces.target && (await o.runs.view(e.replaces.target.id));
       const original = (old && pullNumberOf(old)) || 0;
@@ -664,7 +718,7 @@ export function conversations(o: Options) {
     } else if (v.status === "blocked") {
       msg = "Work is paused. Check the blocked stage in AgentRail.";
       if (o.actions) msg += `\n${runUrl(o.actions.webBaseUrl, v.runId)}`;
-    } else if (resultName) {
+    } else if (resultName || selected) {
       // A worker result is data, never an action. Never fall back to sharing every attachment.
       phase = "result";
       msg = result?.message ?? "I could not verify all requested outputs. No files were shared.";
@@ -762,11 +816,12 @@ export function conversations(o: Options) {
         : pr && o.previews && (v.status === "succeeded" || approval || phase === "draft")
           ? Object.keys(v.artifacts).find((k) => v.artifacts[k]?.type === "git/change")
           : undefined;
-    const results = resultName
-      ? (result?.results ?? [])
-      : primary && o.resultsUrl
-        ? await resultFiles(v, primary, o.blobs, o.resultsUrl)
-        : [];
+    const results =
+      resultName || selected
+        ? (result?.results ?? [])
+        : primary && o.resultsUrl
+          ? await resultFiles(v, primary, o.blobs, o.resultsUrl)
+          : [];
     // issueStatus owns the lifecycle of native issue runs. Keep extra
     // information (replacement receipts and requested files) in this publisher.
     if (

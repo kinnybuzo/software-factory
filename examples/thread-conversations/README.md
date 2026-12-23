@@ -4,11 +4,10 @@ This opt-in extension for the team coordinator uses the existing Socket Mode cli
 
 ## Configure a test factory
 
-Copy the three files in this example's hidden `.factory` directory into the corresponding directories of a working team factory.
+Copy the two files in this example's hidden `.factory` directory into the corresponding directories of a working team factory.
 
-- `agents/respond.md` chooses a typed response or operation.
-- `agents/produce.md` handles a request for a deliverable.
-- `workflows/conversation.reply.yaml` defines the read-only stages, artifacts and budget.
+- `agents/respond.md` answers requests, prepares files and proposes operations.
+- `workflows/conversation.reply.yaml` defines one read-only stage, its output and budget.
 
 Review the instructions and runner before enabling them. Allow enough headroom for the proxy's maximum response reservation. The following excerpt goes under `spec` in `.factory/factory.yaml`. Substitute your own channel, repository and existing coding workflow. Keep your other sources and integrations.
 
@@ -47,12 +46,12 @@ Run `factory validate`, restart the coordinator with matching workers and try a 
 
 - Invite the bot in a Slack thread. With thread actions enabled, admitted teammates can continue the discussion without another tag. AgentRail checks the current actor’s authority to steer the linked run. Top-level chatter, bot messages, edits and replies addressed to someone else are ignored. With actions disabled, `triage: source` sends new Slack requests to triage. Prose has no reserved first word.
 - Start a GitHub discussion with `/factory ask` or mention the bot in your sentence. Replies in an admitted thread and top-level discussion of your own active PR can continue untagged. Invite the bot separately on each new inline thread. Replies stay on that review comment. At the top level, native commands take precedence with either the configured prefix or a leading bot mention. Inline review replies stay conversational.
-- The configured workflow interprets prose. A clarification can resume a pending question with the original authenticated text. Side questions leave it pending. The example uses a conditional agent stage to prepare reports without a PR. Changes still use the repository’s normal coding workflow. Guide, retry and cancel use authenticated coordinator actions. A merge request checks current reviews. Only the workflow can merge.
+- The configured workflow interprets prose. A clarification can resume a pending question with the original authenticated text. Side questions leave it pending. The example prepares reports in the same turn without opening a PR. Changes still use the repository’s normal coding workflow. Guide, retry and cancel use authenticated coordinator actions. A merge request checks current reviews. Only the workflow can merge.
 - The requester or a maintainer with `runs.act_any` can close or reopen the linked factory draft. Replacing a draft starts a normal workflow on the latest default branch. The first draft stays open until the new one reaches review and the changed paths, Git modes and blob identities match. A failed or inconclusive comparison leaves the original alone. Reviews belong to the exact change and do not carry over.
 - The action workflow is opt-in for trusted team channels. It needs a GitHub App with pull request write access and repository content read access in addition to the usual coding setup. The coordinator verifies identity, the target run and the bot-owned draft before changing state. GitHub has no conditional head check on a draft state update, so the coordinator checks before and after. The model receives no forge token. No agent output is a vote.
 - Slack and GitHub share the routing path. Keep the native inbox cards and approval policies for changes. The work item, decision artifact and successor are recorded separately. A stopped turn is reported in its original thread.
 
-In answer-only mode an untagged answer from the owner can resume their pending question. Mention the bot explicitly to ask a side question without consuming that answer. Custom workflows may name `meta/thread_action`, `meta/thread_result` and `factory/triage` artifacts freely. A legacy plain-text response must be named `answer`.
+With actions enabled, an untagged exact choice answers the pending question. In the original thread, the requester’s untagged text goes to the single active coding attempt as next-turn guidance. Mention the bot explicitly for an independent request. In answer-only mode an untagged answer from the owner can resume their pending question. Mention the bot explicitly to ask a side question without consuming that answer. Custom workflows may name `meta/thread_action`, `meta/thread_result` and `factory/triage` artifacts freely. A legacy plain-text response must be named `answer`.
 
 ## Limits and operations
 
@@ -105,12 +104,12 @@ The worker verifies each file and stages it under `../inputs/`. Harness permissi
 
 ## Returning files to a thread
 
-The example uses native stage conditions and artifact validation. The first stage writes a routing decision. For an export the conditional stage writes `meta/thread_result`. The coordinator verifies every listed artifact from that attempt, including the files kept in the run. It sends only the names in `share`, in order. A missing file, invalid selection or blocked outcome prevents attachment delivery. A private intermediate is still available to authorized factory users. An existing workflow without a result manifest retains its original attachment behavior.
+The example returns files with the answer in a single turn. The worker collects only the listed filenames from `.factory-out/`. The coordinator verifies every listed artifact from that attempt and sends only the names in `share`, in order. An invalid selection prevents delivery. The files remain accessible to authorized factory users. Workflows using a separate `meta/thread_result` receipt or explicitly declared attachments continue to work.
 
-For example, to prepare two files and share only the report, the producing stage can return the following JSON.
+For example, after writing two files the agent can share just the report.
 
 ```json
-{"outcome":"completed","message":"I checked both files.","files":["report","table"],"share":["report"]}
+{"action":"answer","message":"I checked both files.","pull":0,"files":["report.txt","table.csv"],"share":["report.txt"]}
 ```
 
 A stage can declare alternative formats and produce up to four supplementary artifacts alongside its normal answer or change. For example, add `screenshot: { type: attachment/png }` and `demo: { type: attachment/mp4 }` to `spec.artifacts` and include both names in the stage's outputs. Use `.factory-out/screenshot.png` and `.factory-out/demo.mp4`. Omit files that were not requested. The worker accepts PNG, JPEG, MP4, WebM, TXT, MD and CSV up to 8 MiB each. Keep the output directory out of version control. A stage must still submit its primary output. Do not depend on an optional file as a downstream input or approval target.

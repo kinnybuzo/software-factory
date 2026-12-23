@@ -173,6 +173,6 @@ export abstract class Attempt {
 
   abstract structuredOutputParser(): (
     text: string,
-    format: "triage" | "tasks" | "question",
+    format: "triage" | "tasks" | "question" | "reply",
   ) => { ok: true; value: unknown } | { ok: false; problem: string };
 }

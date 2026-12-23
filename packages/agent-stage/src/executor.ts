@@ -216,7 +216,7 @@ class ExecutorAttempt extends Attempt {
     });
     if (!checked.ok) return checked;
     // Don't publish files planted by a checkout before the agent ran.
-    if (this.outputs.some((o) => o.kind === "attachment")) {
+    if (this.outputs.some((o) => o.kind === "attachment" || o.type === "meta/thread_action")) {
       const tracked = await boundedGit(["ls-files", "--", ".factory-out"]);
       if (tracked.code !== 0 || tracked.stdout)
         return fail("invalid_request", "Repository tracks the reserved output directory", false);
@@ -277,6 +277,7 @@ class ExecutorAttempt extends Attempt {
       triage: ["summary", "question"],
       tasks: ["title", "body"],
       question: ["question"],
+      reply: ["message"],
     } as const;
     const jsonRecord = (value: unknown): Record<string, unknown> | undefined =>
       value !== null && typeof value === "object" && !Array.isArray(value)

@@ -109,6 +109,20 @@ export async function threadResult(
     return;
   if (outcome === "blocked" && share.length === 0) return { message, refused: true, results: [] };
   if (outcome !== "completed") return;
+  return selectedResults(view, name, store, base, message, files, share);
+}
+
+export async function selectedResults(
+  view: RunView,
+  name: string,
+  store: Pick<BlobStore, "get">,
+  base: string | undefined,
+  message: string,
+  files: string[],
+  share: string[],
+) {
+  const primary = view.artifacts[name];
+  if (!primary) return;
   const actual = Object.values(view.artifacts).filter(
     (a) => attachmentFormat(a.type) && sameStageInstance(a.stage, primary.stage),
   );

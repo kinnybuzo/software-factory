@@ -3,7 +3,7 @@ kind: WorkflowTemplate
 metadata:
   name: conversation.reply
   domain: software
-  version: 4
+  version: 5
 spec:
   defaults:
     permissions: read_only
@@ -19,7 +19,6 @@ spec:
             enum:
               - answer
               - blocked
-              - work
               - clarify
               - change
               - guide
@@ -31,19 +30,9 @@ spec:
               - merge
           message: { type: string }
           pull: { type: integer }
-        required: [action, message, pull]
-    result:
-      type: meta/thread_result
-      schema:
-        type: object
-        properties:
-          outcome: { type: string, enum: [completed, blocked] }
-          message: { type: string }
           files: { type: array, items: { type: string } }
           share: { type: array, items: { type: string } }
-        required: [outcome, message, files, share]
-    report: { type: attachment/txt }
-    table: { type: attachment/csv }
+        required: [action, message, pull]
   gates:
     secret_scan: { kind: builtin.secret_scan, enforcement: hard_mandatory }
   stages:
@@ -51,9 +40,3 @@ spec:
       kind: agent
       agent: respond
       outputs: [intent]
-    - id: produce
-      kind: agent
-      agent: produce
-      when: "intent.action == 'work'"
-      inputs: [intent]
-      outputs: [result, report, table]

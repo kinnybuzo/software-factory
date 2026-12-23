@@ -40,3 +40,36 @@ export function matchesAttachment(type: string, data: Uint8Array): boolean {
       }
   }
 }
+
+/** An answer may name its own supplementary files. Never accept paths or implicit sharing. */
+export function replyFiles(value: unknown) {
+  if (!value || typeof value !== "object" || !("files" in value || "share" in value)) return;
+  const { action, files, share } = value as Record<string, unknown>;
+  if (
+    action !== "answer" ||
+    !Array.isArray(files) ||
+    files.length > attachmentCount ||
+    !Array.isArray(share) ||
+    share.length > files.length ||
+    new Set(share).size !== share.length ||
+    share.some((n) => !files.includes(n))
+  )
+    return null;
+  const outputs: { name: string; type: string }[] = [];
+  for (const file of files) {
+    if (typeof file !== "string") return null;
+    const match = /^([a-z][a-z0-9_]{0,62})\.([a-z0-9]+)$/.exec(file);
+    const name = match?.[1],
+      type = `attachment/${match?.[2]}`;
+    if (
+      !name ||
+      name === "transcript" ||
+      name === "constructor" ||
+      !attachmentFormat(type) ||
+      outputs.some((o) => o.name === name)
+    )
+      return null;
+    outputs.push({ name, type });
+  }
+  return { outputs, share: share.map((file: string) => file.slice(0, file.indexOf("."))) };
+}

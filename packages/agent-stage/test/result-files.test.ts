@@ -82,3 +82,41 @@ it("limits actual submissions, so a workflow may offer alternative formats", asy
     value: { problems: [expect.stringContaining("supplementary")] },
   });
 });
+
+it("collects a reply's own files without reading unrelated or invalid paths", async () => {
+  const planned = planOutputs([primary]);
+  if (!planned.ok) throw Error("bad outputs");
+  const names = ["sales.png", "fees.png", "returns.png"];
+  const read = async (files: string[], share: string[]) => {
+    const paths: string[] = [];
+    const result = await collect.call({
+      outputs: planned.value,
+      guard: { redact: (s: string) => s },
+      structuredOutputParser: () => (s: string) => ({ ok: true, value: JSON.parse(s) }),
+      readOutput: async (path: string) => {
+        if (path === ".factory-out/intent.json")
+          return new TextEncoder().encode(JSON.stringify({ action: "answer", files, share }));
+        if (!path.endsWith(".png")) return;
+        paths.push(path);
+        if (names.some((name) => path === `.factory-out/${name}`)) return bytes;
+      },
+    } as unknown as Attempt);
+    if (!result.ok) throw Error("read");
+    return { paths, problems: result.value.problems };
+  };
+  expect(await read(names, ["fees.png"])).toEqual({
+    paths: names.map((n) => `.factory-out/${n}`),
+    problems: [],
+  });
+  for (const files of [
+    ["../private.png"],
+    ["sales.png", "sales.txt"],
+    ["script.svg"],
+    ["intent.png"],
+    [...names, "d.png", "e.png"],
+  ]) {
+    expect(await read(files, [])).toMatchObject({ paths: [], problems: [expect.any(String)] });
+  }
+  expect((await read(names, ["private.png"])).paths).toEqual([]);
+  expect((await read(["missing.png"], [])).problems).toHaveLength(1);
+});

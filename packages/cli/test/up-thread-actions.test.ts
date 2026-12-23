@@ -1,6 +1,11 @@
 import { threadPull, threadPulls } from "@agentrail/effectors";
 import { createGitHubClient } from "@agentrail/github";
-import type { DirectoryView, RunView, WorkItemRequest } from "@agentrail/workflow";
+import {
+  type DirectoryView,
+  hashBytes,
+  type RunView,
+  type WorkItemRequest,
+} from "@agentrail/workflow";
 import { describe, expect, it } from "vitest";
 import { type Route, readIntent, threadActions } from "../src/up-thread-actions.ts";
 
@@ -155,13 +160,12 @@ function setup() {
 describe("thread actions", () => {
   it("only accepts a bounded typed artifact, never an arbitrary URL, command, approver or vote", async () => {
     const { turn } = setup();
-    const parse = (x: unknown) =>
-      readIntent(turn, {
-        get: async () => ({
-          content: new TextEncoder().encode(JSON.stringify(x)),
-          mediaType: "application/json",
-        }),
-      });
+    const parse = (x: unknown) => {
+      const content = new TextEncoder().encode(JSON.stringify(x));
+      const artifact = turn.artifacts.intent;
+      if (artifact) artifact.hash = hashBytes(content);
+      return readIntent(turn, { get: async () => ({ content, mediaType: "application/json" }) });
+    };
     const valid = { action: "retry", message: "Try again", pull: 7 };
     expect(await parse(valid)).toEqual(valid);
     expect(await parse({ ...valid, repo: "elsewhere" })).toEqual(valid);

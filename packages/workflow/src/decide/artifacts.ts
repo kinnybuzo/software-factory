@@ -6,7 +6,7 @@ import type {
   Usage,
 } from "@agentrail/contracts";
 import { type ArtifactManifest, validate, validateRef } from "@agentrail/contracts";
-import { attachmentBytes, attachmentCount, attachmentFormat } from "../attachments.ts";
+import { attachmentBytes, attachmentCount, attachmentFormat, replyFiles } from "../attachments.ts";
 import { canonical, gitChangeHash, hashBytes } from "../canonical.ts";
 import { artifactProblem } from "../cel.ts";
 import type { CompiledWorkflow } from "../compile.ts";
@@ -160,12 +160,31 @@ export function invalidOutputs(
   response: ReturnType<typeof reviewOutput>,
   ref = pushRefFor(m.s.runId, stage.id),
 ): string | undefined {
-  const decls = m.config.definition.spec.artifacts ?? {};
+  const decls = { ...m.config.definition.spec.artifacts };
+  const outputs = [...stage.outputs];
   const names = artifacts.map((a) => a.name);
+  const primary = outputs.length === 1 && outputs[0];
+  if (primary && decls[primary]?.type === "meta/thread_action") {
+    const intent = artifacts.find((a) => a.name === primary);
+    const files = intent && replyFiles(m.deps.contents.get(intent.hash));
+    if (files === null) return "invalid reply files";
+    if (files?.outputs.length) {
+      const fields = decls[primary].schema?.properties;
+      if (!fields?.files || !fields.share) return "the reply must declare files and share";
+      if (spawnOutputSensitivity(m.s.inputs, decls[primary].sensitivity) === "restricted")
+        return "restricted replies require declared attachments";
+      for (const { name, type } of files.outputs) {
+        if (Object.hasOwn(decls, name) || !names.includes(name))
+          return "missing or conflicting reply file";
+        decls[name] = { type };
+        outputs.push(name);
+      }
+    }
+  }
   if (response && !names.includes(response.name)) return "the review needs a written response";
   let count = 0;
   let produced = 0;
-  for (const out of stage.outputs) {
+  for (const out of outputs) {
     const format = attachmentFormat(decls[out]?.type ?? "");
     if (format) {
       count++;
@@ -183,7 +202,7 @@ export function invalidOutputs(
         return "invalid supplementary file";
     } else if (!names.includes(out)) return `the stage must submit ${out}`;
   }
-  if (count && count === stage.outputs.length) return "supplementary files need a primary output";
+  if (count && count === outputs.length) return "supplementary files need a primary output";
   for (const a of artifacts) {
     if (a.name === response?.name) {
       if (
@@ -197,7 +216,7 @@ export function invalidOutputs(
         return "invalid review response";
       continue;
     }
-    if (!stage.outputs.includes(a.name)) return `${a.name} isn't one of the stage's outputs`;
+    if (!outputs.includes(a.name)) return `${a.name} isn't one of the stage's outputs`;
     if (names.filter((n) => n === a.name).length > 1) return `${a.name} was submitted twice`;
     const decl = decls[a.name];
     if (decl && decl.type !== a.type) return `${a.name} must be ${decl.type}, not ${a.type}`;

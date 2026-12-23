@@ -1,5 +1,5 @@
 import type { AgentStageOutcome, ProducedArtifact } from "@agentrail/workflow";
-import { attachmentCount, matchesAttachment } from "@agentrail/workflow";
+import { attachmentCount, matchesAttachment, replyFiles } from "@agentrail/workflow";
 import { fail, messageOf, ok, type Step } from "./errors.ts";
 import type { Attempt } from "./executor-attempt.ts";
 import { changedPaths, head, REPO_DIR } from "./git.ts";
@@ -11,6 +11,7 @@ import {
   MAX_OUTPUT_BYTES,
   NO_OP_FILE,
   type PlannedOutput,
+  planOutputs,
   QUESTION_FILE,
   type QuestionOutput,
   storedTasks,
@@ -85,7 +86,8 @@ export async function collect(this: Attempt): Promise<Step<Collected>> {
   const responding = this.outputs.some((o) => o.type === "text/review_response");
   if (noOp && !responding) return ok({ problems: [], contents: [], noOp: noOp.slice(0, 4000) });
   let count = 0;
-  for (const output of this.outputs) {
+  const outputs = [...this.outputs];
+  for (const output of outputs) {
     if (output.kind === "change") {
       const git = this.git;
       if (!git) return fail("internal_error", "no checkout", false);
@@ -114,7 +116,11 @@ export async function collect(this: Attempt): Promise<Step<Collected>> {
     const maxBytes = output.maxBytes ?? MAX_OUTPUT_BYTES;
     const bytes = await this.readOutput(file, maxBytes);
     if (output.kind === "attachment") {
-      if (!bytes) continue;
+      if (!bytes) {
+        if (!this.outputs.includes(output))
+          problems.push(`Missing file ${file} listed in the answer.`);
+        continue;
+      }
       if (++count > attachmentCount) {
         problems.push(`Return at most ${attachmentCount} supplementary files.`);
         break;
@@ -145,10 +151,28 @@ export async function collect(this: Attempt): Promise<Step<Collected>> {
       continue;
     }
     if (output.kind !== "triage" && output.format !== "tasks") {
-      const redacted = this.guard.redact(text);
+      let redacted = this.guard.redact(text);
       if (redacted.trim() === "") {
         problems.push(`\`${output.name}\`: \`${file}\` is empty.`);
         continue;
+      }
+      if (output.type === "meta/thread_action" && this.outputs.length === 1) {
+        const parsed = parseStructured(text, "reply");
+        if (!parsed.ok) {
+          problems.push(`${file} ${parsed.problem}.`);
+          continue;
+        }
+        redacted = JSON.stringify(parsed.value);
+        const files = replyFiles(parsed.value);
+        if (files === null)
+          problems.push(
+            "Return a JSON answer with unique filenames and a share list drawn from those files.",
+          );
+        else if (files) {
+          const plan = planOutputs([output, ...files.outputs]);
+          if (!plan.ok) problems.push("Use filenames distinct from the answer.");
+          else outputs.push(...plan.value.slice(1));
+        }
       }
       contents.push({ output, content: redacted });
       continue;
@@ -252,11 +276,12 @@ export async function finish(this: Attempt, collected: Collected): Promise<Agent
     artifacts.push({ name: change.name, type: change.type, hash: gitChangeHash(git), git });
   }
   // Ordered as the stage listed its outputs.
-  artifacts.sort(
-    (a, b) =>
-      this.outputs.findIndex((o) => o.name === a.name) -
-      this.outputs.findIndex((o) => o.name === b.name),
-  );
+  if (change)
+    artifacts.sort(
+      (a, b) =>
+        this.outputs.findIndex((o) => o.name === a.name) -
+        this.outputs.findIndex((o) => o.name === b.name),
+    );
   const resume = await this.resumeBundle();
   const transcript = await this.transcript();
   return {
