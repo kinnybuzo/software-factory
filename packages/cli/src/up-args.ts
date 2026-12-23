@@ -1,3 +1,5 @@
+import { parseHttpsOrigin } from "./https-origin.ts";
+
 /** Command-line options of `factory up`. */
 
 export const DEFAULT_PORT = 7347;
@@ -25,6 +27,8 @@ export interface UpArgs {
   port: number;
   stateDir: string | undefined;
   webDir: string | undefined;
+  /** Browser-facing HTTPS origin for links behind a reverse proxy. */
+  webOrigin?: string;
   demo: boolean;
   /** Print one JSON line on stdout once the server listens (`--ready-json`). */
   readyJson?: boolean;
@@ -214,6 +218,17 @@ export function parseUpArgs(argv: readonly string[]): UpParsed {
         const v = value();
         if (!v) return { ok: false, message: "--state-dir needs a directory" };
         args.stateDir = v;
+        break;
+      }
+      case "--web-origin": {
+        const origin = parseHttpsOrigin(value());
+        if (!origin)
+          return {
+            ok: false,
+            message:
+              "--web-origin needs an HTTPS origin without credentials, path, query or fragment",
+          };
+        args.webOrigin = origin;
         break;
       }
       case "--web-dir": {
@@ -406,7 +421,7 @@ export function parseUpArgs(argv: readonly string[]): UpParsed {
 }
 
 export const UP_USAGE_LINE =
-  "factory up [--port <n>] [--state-dir <dir>] [--web-dir <dir>] [--ready-json] [--parent-pid <pid>] [--demo | [--verify] [--agents [--local] [--max-agents <n>] [--owner <login>] [--owner-github-id <id>] [--prices <file>] [--hooks-port <n>] [--preview-ports <from-to>] [--dev-unsafe-local-sandbox] [--serve-workers [--node <id>] [--sync-socket <path>] [--tailnet-socket <path> [--sync-port <n>] [--data-plane-port <n>] [--web-port <n>]] [--https-port <n> --tls-cert <file> --tls-key <file> [--https-host <addr>] [--https-origin <url>]]]] [--repo owner/name]... [--app slug | --github-token]]";
+  "factory up [--port <n>] [--state-dir <dir>] [--web-dir <dir>] [--web-origin <url>] [--ready-json] [--parent-pid <pid>] [--demo | [--verify] [--agents [--local] [--max-agents <n>] [--owner <login>] [--owner-github-id <id>] [--prices <file>] [--hooks-port <n>] [--preview-ports <from-to>] [--dev-unsafe-local-sandbox] [--serve-workers [--node <id>] [--sync-socket <path>] [--tailnet-socket <path> [--sync-port <n>] [--data-plane-port <n>] [--web-port <n>]] [--https-port <n> --tls-cert <file> --tls-key <file> [--https-host <addr>] [--https-origin <url>]]]] [--repo owner/name]... [--app slug | --github-token]]";
 
 export function localModeError(args: UpArgs): string | undefined {
   if (!args.local) return undefined;
@@ -467,6 +482,7 @@ up options:
   --sync-port <n>    The tailnet port of the sync and worker routes (default ${DEFAULT_SYNC_PORT}).
   --data-plane-port <n>
                      The tailnet port of the data plane (default ${DEFAULT_DATA_PLANE_PORT}).
+  --web-origin <url> Browser-facing HTTPS origin for links behind a reverse proxy.
   --web-port <n>     Also serve the web app on this tailnet port, knowing each person by WhoIs.
                      On the coordinator's own machine the browser needs factory login.
   --https-port <n> --tls-cert <file> --tls-key <file>

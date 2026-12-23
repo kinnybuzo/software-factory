@@ -351,8 +351,9 @@ export async function startAgentsRuntime(
   }
 
   // 11b. People (P2-31) and push intake (P2-34), once the coordinator and the team's listeners
-  // exist. Slack's links point at the web app where teammates reach it: the tailnet's.
-  const webBaseUrl = webOrigin ?? `http://127.0.0.1:${args.port}`;
+  // exist. Browser links use the external origin when configured, otherwise the listener origin.
+  const listenerOrigin = webOrigin ?? `http://127.0.0.1:${args.port}`;
+  const webBaseUrl = args.webOrigin ?? listenerOrigin;
   // HTTPS is for the tailnet web app only: say so rather than leave mobile push off unexplained.
   if (configured?.web?.https && !webTailnet)
     warn(
@@ -364,7 +365,7 @@ export async function startAgentsRuntime(
     warn(
       "Slack: a solo factory's Slack app knows nobody (only a team's directory links Slack accounts, after factory team init on a --serve-workers coordinator), so its cards, commands and mentions come from people it doesn't admit",
     );
-  if (integrations.slack && plan && !webTailnet)
+  if (integrations.slack && plan && !webTailnet && !args.webOrigin)
     warn(
       "Slack: its cards and the link page point at this machine's loopback web app; pass --web-port so teammates can open them over the tailnet",
     );
@@ -469,6 +470,7 @@ export async function startAgentsRuntime(
         webhooks: integrations.webhooks ?? [],
         owner,
         webBaseUrl,
+        linkAuthOrigin: listenerOrigin,
         source,
         policies: blobPolicies(blobs),
         directory,
@@ -696,7 +698,7 @@ export async function startAgentsRuntime(
     hooks: pushIntake?.hooks ? { port: pushIntake.hooks.port } : undefined,
     factoryMcp: () => factoryMcp,
     async start(url) {
-      setBaseUrl(url);
+      setBaseUrl(args.webOrigin ?? url);
       // A session claims its own run's attempt through the dispatcher (`claimRun`, P2-32b).
       if (args.factoryMcpOrigin && plan?.tailnet && !plan.httpsData) {
         plan.tailnetMcp = factoryTailnetGitRelay({

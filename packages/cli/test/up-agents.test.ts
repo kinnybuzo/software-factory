@@ -149,6 +149,7 @@ async function setup(
     maxCostUsd?: number;
     /** Written to `prices.json` in the checkout and passed as `--prices prices.json`. */
     prices?: string;
+    webOrigin?: string;
   } = {},
 ): Promise<Setup> {
   const forge =
@@ -291,6 +292,7 @@ async function setup(
       stateDir: join(checkout, ".factory-local"),
       webDir: undefined,
       demo: false,
+      ...(options.webOrigin ? { webOrigin: options.webOrigin } : {}),
       agents: true,
       devUnsafeLocalSandbox: !options.ssh,
       owner: OWNER,
@@ -645,7 +647,7 @@ describe("factory up --agents: an issue to a merged pull request", () => {
   }, 120_000);
 
   it("triage, plan approved over HTTP, implement, gates, draft PR, GitHub review, merge", async () => {
-    s = await setup(dir, FIX);
+    s = await setup(dir, FIX, { webOrigin: "https://factory.example.test" });
     const runId = await labelAndStart(s);
     // Someone without write access labels an issue: no run, and the bot says why on the issue.
     const stranger = s.forge.issue({
@@ -761,6 +763,7 @@ describe("factory up --agents: an issue to a merged pull request", () => {
     expect(s.forge.checks, JSON.stringify(s.warnings)).toHaveLength(1);
     expect(s.forge.checks[0]).toMatchObject({
       name: "Factory gates",
+      details_url: `https://factory.example.test/runs/${encodeURIComponent(runId)}`,
       head_sha: change?.git?.headSha,
       status: "completed",
       conclusion: "success",
