@@ -21,6 +21,7 @@ import {
 import {
   type AuthenticatedDirectoryCommand,
   type AuthorizationScope,
+  boundUser,
   type DirectorySnapshot,
   type deviceDirectory,
   directoryView,
@@ -54,6 +55,17 @@ export interface TeamOptions {
   /** Read the authoritative projection on each request and before disclosing each event.
    * Null is a coordinator that has not initialized its directory yet. */
   directory(): MaybeAsync<DirectorySnapshot | null>;
+  /** Optional signed access-token verifier for a reverse proxy on the coordinator. */
+  oidc?(
+    jwt: string,
+    snapshot: DirectorySnapshot,
+  ): Promise<
+    | {
+        identity: Extract<DirectoryAuthentication, { kind: "oidc" }>;
+        expiresAt: number;
+      }
+    | undefined
+  >;
   changeDirectory?(
     command: AuthenticatedDirectoryCommand,
     actor: Principal,
@@ -86,6 +98,7 @@ export type Listener = "loopback" | "owner_socket" | "tailnet";
 export type Caller = {
   actor: Principal;
   via: AuthChannel;
+  expiresAt?: number;
   proof: DirectoryAuthentication;
   snapshot: DirectorySnapshot | null;
   view: DirectoryView;
@@ -162,6 +175,17 @@ export async function authenticate(
   const listener = c.env?.listener ?? "loopback";
   let proof: DirectoryAuthentication;
   let via: AuthChannel;
+  if (listener === "loopback" && team.oidc && !team.replica) {
+    const jwt = c.req.header("x-factory-oidc");
+    if (jwt !== undefined) {
+      const snapshot = await team.directory();
+      if (!snapshot) return denied(c, "unauthenticated");
+      // A failed assertion must never fall through to an owner cookie.
+      const result = await team.oidc(jwt, snapshot).catch(() => undefined);
+      if (!result) return denied(c, "unauthenticated");
+      return { via: "oidc" as const, proof: result.identity, expiresAt: result.expiresAt };
+    }
+  }
   if (listener === "owner_socket" || (session && listener === "loopback")) {
     via = listener === "owner_socket" ? "owner_socket" : "owner_session";
     proof = { kind: via };
@@ -190,10 +214,15 @@ export async function authenticate(
 export async function resolveCaller(
   team: TeamOptions,
   snapshot: DirectorySnapshot | null,
-  proof: DirectoryAuthentication,
-  via: AuthChannel,
+  { proof, via, expiresAt }: Pick<Caller, "proof" | "via" | "expiresAt">,
   request?: Request,
 ): Promise<Caller | undefined> {
+  if (via === "oidc") {
+    if (!snapshot || proof.kind !== "oidc" || !expiresAt || expiresAt <= (team.now ?? Date.now)())
+      return;
+    const id = boundUser(snapshot, proof);
+    if (!id || !snapshot.users.some((user) => user.id === id && user.status === "active")) return;
+  }
   if (!snapshot) {
     const actor = team.replica?.owner;
     return actor ? { view: soloDirectory(actor), actor, proof, snapshot, via } : undefined;
@@ -207,6 +236,7 @@ export async function resolveCaller(
     view,
     actor,
     proof,
+    ...(expiresAt !== undefined && { expiresAt }),
     snapshot,
     via,
     ...(scope && request && { hosted: { view, request, contributors: scope.contributors ?? [] } }),
@@ -308,13 +338,7 @@ export async function viewerRights(team: TeamOptions, caller: Caller | undefined
   const snapshot = await team.directory();
   if (!caller) return !snapshot && !team.replica ? { restricted: true } : null;
   if (!snapshot && caller.snapshot) return null;
-  const current = await resolveCaller(
-    team,
-    snapshot,
-    caller.proof,
-    caller.via,
-    caller.hosted?.request,
-  );
+  const current = await resolveCaller(team, snapshot, caller, caller.hosted?.request);
   if (!current || current.actor.id !== caller.actor.id || !current.view.can(current.actor, "read"))
     return null;
   return { restricted: current.view.can(current.actor, "read_restricted") };

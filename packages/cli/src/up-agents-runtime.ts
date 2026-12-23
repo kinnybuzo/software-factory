@@ -55,6 +55,7 @@ import { threadFiles } from "./up-thread-files.ts";
 import { budgetSnapshot, factoryBudgets } from "./up-wave4-budgets.ts";
 import type { LiveSessions } from "./up-wave4-sessions.ts";
 import { previewRange } from "./up-wave4-wiring.ts";
+import type { webOidc } from "./up-web-oidc.ts";
 import { wireWebTls } from "./up-web-tls.ts";
 
 const fail = (message: string): never => {
@@ -110,6 +111,7 @@ export async function startAgentsRuntime(
   config: Awaited<ReturnType<typeof loadAgentsConfig>>,
   runtime: {
     directory: ReturnType<typeof directoryNow>;
+    oidc?: Awaited<ReturnType<typeof webOidc>>;
     env: NonNullable<AgentsRuntime["env"]>;
     now: () => number;
     engine: ReturnType<typeof workflowEngine>;
@@ -155,6 +157,7 @@ export async function startAgentsRuntime(
   } = config;
   const {
     directory,
+    oidc,
     env,
     now,
     engine,
@@ -603,6 +606,15 @@ export async function startAgentsRuntime(
             ),
             ...(serving.nodeAdmin ? { nodeAdmin: gated(gate, serving.nodeAdmin) } : {}),
             ...(webTailnet ? { tailnet: webTailnet } : {}),
+            ...(oidc && {
+              oidc: (jwt, snapshot) =>
+                oidc.authenticate(jwt, snapshot, (command) =>
+                  gate.run(
+                    () => engine.core.handle(command as Parameters<typeof engine.core.handle>[0]),
+                    () => Promise.reject(new FactoryUnavailable()),
+                  ),
+                ),
+            }),
           }
         : undefined,
     // Everything the server calls passes the input gate (P2-R3a M7): the connection routes too,

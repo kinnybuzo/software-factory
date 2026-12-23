@@ -29,6 +29,7 @@ export interface UpArgs {
   webDir: string | undefined;
   /** Browser-facing HTTPS origin for links behind a reverse proxy. */
   webOrigin?: string;
+  webOidc?: string;
   demo: boolean;
   /** Print one JSON line on stdout once the server listens (`--ready-json`). */
   readyJson?: boolean;
@@ -220,6 +221,13 @@ export function parseUpArgs(argv: readonly string[]): UpParsed {
         args.stateDir = v;
         break;
       }
+      case "--web-oidc": {
+        const file = value();
+        if (!file || file.startsWith("-"))
+          return { ok: false, message: "--web-oidc needs a JSON file path" };
+        args.webOidc = file;
+        break;
+      }
       case "--web-origin": {
         const origin = parseHttpsOrigin(value());
         if (!origin)
@@ -369,6 +377,8 @@ export function parseUpArgs(argv: readonly string[]): UpParsed {
   }
   if (args.httpsDataSocket && args.httpsDataSocket === args.tailnetSocket)
     return { ok: false, message: "Use a dedicated factory-net socket for the HTTPS worker plane" };
+  if (args.webOidc && (!args.serveWorkers || !args.webOrigin))
+    return { ok: false, message: "--web-oidc requires --serve-workers and --web-origin" };
   if (args.serveWorkers && !args.agents)
     return { ok: false, message: "--serve-workers requires --agents" };
   if (args.serveWorkers && args.devUnsafeLocalSandbox)
@@ -421,7 +431,7 @@ export function parseUpArgs(argv: readonly string[]): UpParsed {
 }
 
 export const UP_USAGE_LINE =
-  "factory up [--port <n>] [--state-dir <dir>] [--web-dir <dir>] [--web-origin <url>] [--ready-json] [--parent-pid <pid>] [--demo | [--verify] [--agents [--local] [--max-agents <n>] [--owner <login>] [--owner-github-id <id>] [--prices <file>] [--hooks-port <n>] [--preview-ports <from-to>] [--dev-unsafe-local-sandbox] [--serve-workers [--node <id>] [--sync-socket <path>] [--tailnet-socket <path> [--sync-port <n>] [--data-plane-port <n>] [--web-port <n>]] [--https-port <n> --tls-cert <file> --tls-key <file> [--https-host <addr>] [--https-origin <url>]]]] [--repo owner/name]... [--app slug | --github-token]]";
+  "factory up [--port <n>] [--state-dir <dir>] [--web-dir <dir>] [--web-origin <url>] [--web-oidc <file>] [--ready-json] [--parent-pid <pid>] [--demo | [--verify] [--agents [--local] [--max-agents <n>] [--owner <login>] [--owner-github-id <id>] [--prices <file>] [--hooks-port <n>] [--preview-ports <from-to>] [--dev-unsafe-local-sandbox] [--serve-workers [--node <id>] [--sync-socket <path>] [--tailnet-socket <path> [--sync-port <n>] [--data-plane-port <n>] [--web-port <n>]] [--https-port <n> --tls-cert <file> --tls-key <file> [--https-host <addr>] [--https-origin <url>]]]] [--repo owner/name]... [--app slug | --github-token]]";
 
 export function localModeError(args: UpArgs): string | undefined {
   if (!args.local) return undefined;
@@ -482,6 +492,7 @@ up options:
   --sync-port <n>    The tailnet port of the sync and worker routes (default ${DEFAULT_SYNC_PORT}).
   --data-plane-port <n>
                      The tailnet port of the data plane (default ${DEFAULT_DATA_PLANE_PORT}).
+  --web-oidc <file>  Verify proxy-forwarded Cognito access tokens for enrolled team members.
   --web-origin <url> Browser-facing HTTPS origin for links behind a reverse proxy.
   --web-port <n>     Also serve the web app on this tailnet port, knowing each person by WhoIs.
                      On the coordinator's own machine the browser needs factory login.

@@ -364,11 +364,28 @@ bun packages/cli/src/bin.ts up --demo      # in-memory store with five sample ve
 | `--state-dir <dir>` | `.factory-local/` next to the nearest `.factory/` | Created `0700`, with a `.gitignore` of `*`. A second `up` on the same store exits 1 |
 | `--web-dir <dir>` | The installed web app (`share/factory/web/` beside the binary), else `apps/web/dist` in this checkout | Without a built web app the API still runs |
 | `--web-origin <url>` | unset | HTTPS origin used in browser-facing links when the web app is behind a reverse proxy |
+| `--web-oidc <file>` | unset | Verify signed Cognito access tokens from a trusted proxy. Requires `--agents --serve-workers --web-origin <url>` |
 | `--demo` | off | In-memory store, seeded; the last run finishes live |
 
 The reverse proxy must preserve the listener’s native authentication and translate trusted Host and Origin headers to the listener’s expected values. `--web-origin` does not configure the proxy or change the listening address.
 
 Details (routes, SSE resume, Host/Origin checks, static serving): [packages/server/README.md](../server/README.md).
+
+#### Team sign-in behind a Cognito proxy
+
+If the proxy already completes the Cognito authorization code flow, pass `--web-oidc` a coordinator-owned JSON file outside the repository. Use the user pool issuer and the proxy’s app client ID. Map each existing team member’s ID to their stable Cognito `sub`.
+
+```json
+{
+  "issuer": "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_example",
+  "clientId": "exampleclient",
+  "users": { "alex.dev": "11111111-2222-3333-4444-555555555555" }
+}
+```
+
+Keep the listener private. On the authenticated route, replace any incoming `X-Factory-OIDC` with the original signed user access token (on an AWS Application Load Balancer, `x-amzn-oidc-accesstoken`). Request the `openid` scope without a resource audience. Strip owner cookies, block `/login` and the owner login API, and keep tokens out of logs. No extra callback or client secret is needed.
+
+The coordinator verifies each token and records the subject binding on first use. Existing directory roles apply. An unlisted subject, deactivated member or revoked binding cannot sign in. Editing the file cannot reassign an existing binding. Restart the coordinator to reload mappings. Local owner access remains available for recovery.
 
 ### `factory up --verify`
 
