@@ -504,6 +504,9 @@ export function createApp(options: AppOptions) {
       if (team.replica && listener === "tailnet") return denied(c, "unauthenticated");
       const snapshot = team.replica ? undefined : await team.directory();
       const teamMode = Boolean(team.replica || snapshot);
+      // A proxy must never reach the bootstrap coordinator as a solo owner.
+      if (team.oidc && !teamMode && listener === "loopback" && c.req.path !== "/healthz")
+        return denied(c, "unauthenticated");
       // Only the coordinator host's owner creates the directory. Once it exists, a caller is
       // authenticated first like any other (401 without an identity) and then told it exists.
       if (initializing && !teamMode) {
@@ -578,7 +581,7 @@ export function createApp(options: AppOptions) {
         if (node.baseline === "copying") return next();
       }
       const current = await team.directory();
-      const caller = await resolveCaller(team, current, auth.proof, auth.via, c.req.raw);
+      const caller = await resolveCaller(team, current, auth, c.req.raw);
       if (!caller?.view.can(caller.actor, "read"))
         return openHealth ? health(c, false) : denied(c, "unauthenticated");
       if (!read && team.authorityView) {
@@ -1149,7 +1152,7 @@ export function createApp(options: AppOptions) {
       return false;
     const snapshot = await team.directory();
     if (!snapshot) return false;
-    const now = await resolveCaller(team, snapshot, caller.proof, caller.via, c.req.raw);
+    const now = await resolveCaller(team, snapshot, caller, c.req.raw);
     return Boolean(
       now &&
         now.actor.kind === caller.actor.kind &&
@@ -1218,7 +1221,7 @@ export function createApp(options: AppOptions) {
           return undefined;
         const snapshot = await team.directory();
         if (!snapshot) return undefined;
-        const current = await resolveCaller(team, snapshot, caller.proof, caller.via, c.req.raw);
+        const current = await resolveCaller(team, snapshot, caller, c.req.raw);
         if (
           !current ||
           current.actor.kind !== "user" ||

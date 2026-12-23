@@ -22,6 +22,7 @@ import {
 } from "@agentrail/slack";
 import type { DirectoryView } from "@agentrail/workflow";
 import { privateState } from "./up-people-state.ts";
+import type { EnrollOidc, webOidc } from "./up-web-oidc.ts";
 
 type LinkCommand = {
   kind: "link_slack";
@@ -34,8 +35,10 @@ export type LinkWriter = (command: Command<LinkCommand>) => Promise<{ ok: boolea
 /** Install in the run engine in place of directoryDomain(). Only trusted local code
  * can submit link_slack after consuming a Slack code. The public directory command
  * parser never accepts it. Recheck the tailnet subject and occupancy inside handle. */
-export function peopleDirectoryDomain(): Domain<
-  AuthenticatedDirectoryCommand | LinkCommand,
+export function peopleDirectoryDomain(
+  oidc?: Awaited<ReturnType<typeof webOidc>>,
+): Domain<
+  AuthenticatedDirectoryCommand | LinkCommand | EnrollOidc,
   { directory: DirectorySnapshot | null }
 > {
   const base = directoryDomain();
@@ -43,6 +46,17 @@ export function peopleDirectoryDomain(): Domain<
     ...base,
     decide(command, state, now) {
       const { body, actor } = command;
+      if (body.kind === "enroll_oidc") {
+        if (
+          !oidc ||
+          !state.directory ||
+          command.stream !== "directory" ||
+          actor.kind !== "system" ||
+          actor.component !== "sso"
+        )
+          throw new DirectoryCommandError("role_required");
+        return oidc.enroll(state.directory, body.identity);
+      }
       if (body.kind !== "link_slack") return base.decide({ ...command, body }, state, now);
       const snapshot = state.directory;
       if (

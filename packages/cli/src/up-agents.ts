@@ -127,6 +127,7 @@ import { teamPolicyView } from "./up-wave4-budgets.ts";
 import { mcpScoped, wireProfileResources } from "./up-wave4-resources.ts";
 import { liveSessions } from "./up-wave4-sessions.ts";
 import { partitionPaths } from "./up-wave4-wiring.ts";
+import { webOidc } from "./up-web-oidc.ts";
 
 export { agentLoader } from "./agent-loader.ts";
 export { agentPools, workflowsResponse } from "./up-agents-config.ts";
@@ -173,6 +174,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   const { args, rt, source, owner, warn } = input;
   const env = rt.env ?? process.env;
   const now = rt.now ?? Date.now;
+  const oidc = args.webOidc ? await webOidc(args.webOidc) : undefined;
   const textCredentials = wireCoordinatorCredentials(env, now, warn);
   /** Closed until recovery is done, and again from the start of shutdown (P2-R3a M7). */
   const gate = inputGate();
@@ -393,7 +395,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
     ...(preflight ? { preflight } : {}),
     // A team's coordinator runs the directory in the same engine as the runs (P2-24), with the
     // Slack link command only trusted local code submits (P2-31).
-    ...(plan ? { directory: { ...teamDirectory, domain: peopleDirectoryDomain() } } : {}),
+    ...(plan ? { directory: { ...teamDirectory, domain: peopleDirectoryDomain(oidc) } } : {}),
     ...(plan || rt.coreMonotonic
       ? {
           core: {
@@ -778,6 +780,7 @@ export async function prepareAgents(input: AgentsInput): Promise<AgentsStarted> 
   });
 
   return startAgentsRuntime(input, config, {
+    ...(oidc && { oidc }),
     directory,
     env,
     now,

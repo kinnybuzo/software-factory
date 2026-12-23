@@ -503,6 +503,7 @@ const VIA: Record<NonNullable<Viewer["via"]>, string> = {
   owner_session: "factory login",
   tailnet: "the tailnet",
   github_session: "GitHub",
+  oidc: "single sign-on",
 };
 
 /** Team mode: who you are signed in as, your roles and how the factory knows it was you. */

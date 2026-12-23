@@ -24,6 +24,51 @@ function decode(part: string) {
   requireSso(bytes.toString("base64url") === part);
   return JSON.parse(bytes.toString("utf8"));
 }
+/** Shared signature and issuer checks. The caller must enforce its own token type and audience. */
+async function verifiedClaims(
+  jwt: string,
+  issuer: string,
+  jwks: OidcConnection["jwks"],
+  now: () => number,
+) {
+  const [header, payload, sig, ...rest] = jwt.split(".");
+  requireSso(header && payload && sig && !rest.length && jwt.length <= 131072);
+  requireSso(Buffer.from(sig, "base64url").toString("base64url") === sig);
+  const h = decode(header);
+  requireSso((h.alg === "RS256" || h.alg === "ES256") && !h.crit && typeof h.kid === "string");
+  const keys = (await jwks()).filter(
+    (k) =>
+      k.kid === h.kid &&
+      (!k.use || k.use === "sig") &&
+      (!k.alg || k.alg === h.alg) &&
+      (!k.key_ops || k.key_ops.includes("verify")) &&
+      (h.alg === "RS256" ? k.kty === "RSA" : k.kty === "EC" && k.crv === "P-256"),
+  );
+  requireSso(keys.length === 1 && keys[0]);
+  const key = createPublicKey({ format: "jwk", key: keys[0] });
+  requireSso(
+    verify(
+      "sha256",
+      Buffer.from(`${header}.${payload}`),
+      { key, dsaEncoding: "ieee-p1363" },
+      Buffer.from(sig, "base64url"),
+    ),
+  );
+  const c = decode(payload);
+  const time = now();
+  requireSso(
+    c.iss === issuer &&
+      typeof c.sub === "string" &&
+      c.sub.length > 0 &&
+      Number.isFinite(c.exp) &&
+      c.exp * 1000 > time &&
+      Number.isFinite(c.iat) &&
+      c.iat * 1000 <= time + 60_000 &&
+      (c.nbf === undefined || (Number.isFinite(c.nbf) && c.nbf * 1000 <= time + 60_000)),
+  );
+  return { claims: c, time };
+}
+
 export function oidcAdapter(config: OidcConnection, now = Date.now) {
   const issuer = new URL(config.issuer);
   requireSso(
@@ -97,44 +142,17 @@ export function oidcAdapter(config: OidcConnection, now = Date.now) {
         redirectUri: config.redirectUri,
         clientId: config.clientId,
       });
-      const [header, payload, sig, ...rest] = jwt.split(".");
-      requireSso(header && payload && sig && !rest.length && jwt.length <= 131072);
-      requireSso(Buffer.from(sig, "base64url").toString("base64url") === sig);
-      const h = decode(header);
-      requireSso((h.alg === "RS256" || h.alg === "ES256") && !h.crit && typeof h.kid === "string");
-      const keys = (await config.jwks()).filter(
-        (k) =>
-          k.kid === h.kid &&
-          (!k.use || k.use === "sig") &&
-          (!k.alg || k.alg === h.alg) &&
-          (!k.key_ops || k.key_ops.includes("verify")) &&
-          (h.alg === "RS256" ? k.kty === "RSA" : k.kty === "EC" && k.crv === "P-256"),
+      const { claims: c, time } = await verifiedClaims(
+        jwt,
+        config.issuer,
+        () => config.jwks(),
+        now,
       );
-      requireSso(keys.length === 1 && keys[0]);
-      const key = createPublicKey({ format: "jwk", key: keys[0] });
+      const aud = Array.isArray(c.aud) ? c.aud : [c.aud];
       requireSso(
-        verify(
-          "sha256",
-          Buffer.from(`${header}.${payload}`),
-          { key, dsaEncoding: "ieee-p1363" },
-          Buffer.from(sig, "base64url"),
-        ),
-      );
-      const c = decode(payload),
-        aud = Array.isArray(c.aud) ? c.aud : [c.aud],
-        time = now();
-      requireSso(
-        c.iss === config.issuer &&
-          aud.includes(config.clientId) &&
+        aud.includes(config.clientId) &&
           ((aud.length === 1 && c.azp === undefined) || c.azp === config.clientId) &&
-          c.nonce === nonce &&
-          typeof c.sub === "string" &&
-          c.sub.length > 0 &&
-          Number.isFinite(c.exp) &&
-          c.exp * 1000 > time &&
-          Number.isFinite(c.iat) &&
-          c.iat * 1000 <= time + 60_000 &&
-          (c.nbf === undefined || (Number.isFinite(c.nbf) && c.nbf * 1000 <= time + 60_000)),
+          c.nonce === nonce,
       );
       if (context.link)
         requireSso(
@@ -218,5 +236,54 @@ export async function discoverOidcConnection(
       requireSso(typeof tokens.id_token === "string");
       return tokens.id_token;
     },
+  };
+}
+
+/** Cognito's authorization-code flow can already be handled by an authenticating proxy.
+ * Verify the original, signed user access token. It is not an ID token and has no nonce. */
+export function cognitoAccess(
+  settings: Pick<OidcConnection, "issuer" | "clientId">,
+  transport?: Parameters<typeof discoverOidcConnection>[1],
+  now = Date.now,
+) {
+  const { issuer, clientId } = settings;
+  const url = new URL(issuer);
+  requireSso(
+    url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      url.href.replace(/\/$/, "") === issuer &&
+      !!clientId.trim(),
+  );
+  // Cache public keys only. Coalesce the initial requests from a dashboard load.
+  let cached: ReturnType<OidcConnection["jwks"]> | undefined;
+  let refresh = 0;
+  function jwks() {
+    if (!cached || now() >= refresh) {
+      refresh = now() + 5 * 60_000;
+      cached = discoverOidcConnection({ issuer, clientId, redirectUri: issuer }, transport)
+        .then((connection) => connection.jwks())
+        .catch((error) => {
+          cached = undefined;
+          throw error;
+        });
+    }
+    return cached;
+  }
+  return async (jwt: string) => {
+    const { claims: c } = await verifiedClaims(jwt, issuer, jwks, now);
+    requireSso(
+      c.token_use === "access" &&
+        c.client_id === clientId &&
+        c.aud === undefined &&
+        typeof c.scope === "string" &&
+        c.scope.split(" ").includes("openid"),
+    );
+    return {
+      identity: { kind: "oidc" as const, connectionId: clientId, issuer, sub: String(c.sub) },
+      expiresAt: Number(c.exp) * 1000,
+    };
   };
 }

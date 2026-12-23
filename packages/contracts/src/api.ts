@@ -903,7 +903,9 @@ export type AuthChannel =
    */
   | "tailnet"
   /** A session from a GitHub login (the GitHub App's user authorization). */
-  | "github_session";
+  | "github_session"
+  /** A verified proxy-forwarded OpenID Connect identity. */
+  | "oidc";
 
 /**
  * GET me, Phase 2 shape: the `Principal` as before, plus the viewer's roles. Every field added
