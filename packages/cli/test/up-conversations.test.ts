@@ -10,6 +10,7 @@ import { parseGitHubCommentCommand } from "@agentrail/intake";
 import { type ApprovalLookup, approvalCard, type SlackWebApi, threadEvent } from "@agentrail/slack";
 import {
   createCoordinator,
+  hashBytes,
   memoryBlobStore,
   memoryStore,
   type RunView,
@@ -319,6 +320,11 @@ function fixture(options?: {
   return {
     work,
     event,
+    intent: {
+      type: "meta/thread_action",
+      hash: hashBytes(options?.answer ?? ""),
+      sizeBytes: options?.answer?.length ?? 0,
+    },
     emitted,
     stateDir,
     posts,
@@ -1179,7 +1185,7 @@ for (const channel of ["slack", "github", "inline"] as const) {
       const view = f.current();
       expect(view.workItem.body).toContain("2 changed files");
       view.artifacts = {
-        intent: { type: "meta/thread_action", hash: "sha256:abc", sizeBytes: 75 },
+        intent: f.intent,
       } as unknown as RunView["artifacts"];
       await f.make(github).poll();
       expect(lostReply).toBe(false);
@@ -1263,6 +1269,7 @@ it("routes prose through the workflow, isolates speakers and distinguishes side 
         kind: "question",
         questionId: "q1",
         question: "How many parcels?",
+        options: ["one", "two"],
         askedAt: "2023-11-14T22:13:20Z",
       },
     });
@@ -1277,6 +1284,10 @@ it("routes prose through the workflow, isolates speakers and distinguishes side 
       followUp: { target: { id: "r1" } },
     });
     expect(next.body).toContain("How many parcels?");
+    const choice = await h.prepare({ ...side, title: "two" }, task("choice"));
+    expect(choice).toMatchObject({ mode: "answer", questionId: "q1", runId: "r1" });
+    if (!choice) throw Error("missing answer");
+    expect(choice.context).toBeUndefined();
     const other = task("third");
     other.requester = { kind: "user", id: "other" };
     const turn = await h.prepare(
@@ -1350,7 +1361,7 @@ it("retries transient submissions with the original key and a single receipt", a
     if (!t) throw Error("turn");
     await h.apply(t, w);
     f.current().artifacts = {
-      decision: { type: "meta/thread_action", hash: "sha256:abc", sizeBytes: 60 },
+      decision: f.intent,
     } as unknown as RunView["artifacts"];
     const keys: string[] = [];
     f.sender.submitWorkItem = async (req) => {
@@ -1623,6 +1634,47 @@ it("binds a bare run's issue image to its description and never to the command c
     expect(await f.make(github).handler(f.sender).prepare(event, work)).toBeUndefined();
     expect(refs).toEqual([
       expect.objectContaining({ path: "example/test/issues/1", origin: "issue or PR description" }),
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+it("continues the requester's leased attempt and never replays guidance on its successor", async () => {
+  const f = fixture({ dispatch: true });
+  try {
+    const h = f.make().handler(f.sender);
+    const task = (id: string) => ({ ...f.work(id), workflow: "dev.issue-to-pr" });
+    const item = task("start");
+    const initial = await h.prepare(f.event, item);
+    if (!initial) throw Error("turn");
+    await h.apply(initial, item);
+    const lease = { leaseId: "worker1" };
+    Object.assign(f.current(), {
+      template: { name: "dev.issue-to-pr" },
+      status: "running",
+      current: { kind: "agent", phase: "leased", lease },
+    });
+    const plain = {
+      ...f.event,
+      title: "Include regression tests",
+      fields: { ...f.event.fields, plain: true },
+    };
+    const reply = task("reply");
+    const turn = await h.prepare(plain, reply);
+    if (!turn) throw Error("turn");
+    expect(turn.mode).toBe("guide");
+    expect(turn.context).toBeUndefined();
+    expect(await h.prepare(f.event, task("mention"))).toMatchObject({ mode: "ask" });
+    await h.apply(turn, reply);
+    await h.apply(turn, reply);
+    const next = task("late");
+    const late = await h.prepare(plain, next);
+    if (!late) throw Error("turn");
+    lease.leaseId = "worker2";
+    await h.apply(late, next);
+    expect(f.actions).toEqual([
+      'r1 {"kind":"guide","message":"Include regression tests","live":"next_turn"}',
     ]);
   } finally {
     f.close();

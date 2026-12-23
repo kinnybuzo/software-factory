@@ -55,6 +55,8 @@ export type ThreadTurn = {
   followUp?: { workflow: string; sourceId?: string; target?: { id: string; version: string } };
   runId?: string;
   questionId?: string;
+  leaseId?: string;
+  sourceId?: string;
   workItemId?: string;
   text: string;
 };

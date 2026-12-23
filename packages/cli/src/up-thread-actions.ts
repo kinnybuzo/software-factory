@@ -7,7 +7,7 @@ import type {
   RunView,
   WorkflowEngine,
 } from "@agentrail/workflow";
-import { pullNumberOf } from "@agentrail/workflow";
+import { hashBytes, pullNumberOf, replyFiles } from "@agentrail/workflow";
 
 import type { ThreadFiles } from "./up-thread-files.ts";
 
@@ -50,7 +50,12 @@ const actions = [
   "reopen",
   "replace",
 ] as const;
-type Intent = { action: (typeof actions)[number]; message: string; pull: number };
+type Intent = {
+  action: (typeof actions)[number];
+  message: string;
+  pull: number;
+  selection?: NonNullable<ReturnType<typeof replyFiles>>;
+};
 export async function readIntent(
   v: RunView,
   blobs: Pick<BlobStore, "get">,
@@ -59,7 +64,7 @@ export async function readIntent(
   if (a?.type !== "meta/thread_action" || a.sensitivity === "restricted" || a.sizeBytes > 65536)
     return;
   const data = await blobs.get(a.hash);
-  if (!data || data.content.length > 65536) return;
+  if (!data || data.content.length > 65536 || hashBytes(data.content) !== a.hash) return;
   try {
     const i = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data.content));
     if (
@@ -73,7 +78,14 @@ export async function readIntent(
       i.pull < 0
     )
       return;
-    return { action: i.action, message: i.message.trim(), pull: i.pull ?? 0 };
+    const selection = replyFiles(i);
+    if (selection === null) return;
+    return {
+      action: i.action,
+      message: i.message.trim(),
+      pull: i.pull ?? 0,
+      ...(selection && { selection }),
+    };
   } catch {
     return;
   }

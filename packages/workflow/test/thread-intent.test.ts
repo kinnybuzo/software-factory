@@ -21,30 +21,16 @@ for (const action of [
 ]) {
   it(`routes ${action} without extra approvals or direct forge calls`, async () => {
     const blobs = memoryBlobStore();
-    const content = JSON.stringify({ action, message: "Check the draft", pull: 42 });
+    const content = JSON.stringify({
+      action,
+      message: "Check the draft",
+      pull: 42,
+      ...(action === "answer" && { files: ["screen.png"], share: ["screen.png"] }),
+    });
     const mediaType = "application/json";
     const hash = await blobs.put(content, mediaType);
     const t = await setup({
-      docs: [
-        {
-          file,
-          data:
-            action === "answer"
-              ? {
-                  ...data,
-                  spec: {
-                    ...data.spec,
-                    artifacts: {
-                      ...data.spec.artifacts,
-                      screen: { type: "attachment/png" },
-                      clip: { type: "attachment/mp4" },
-                    },
-                    stages: [{ ...data.spec.stages[0], outputs: ["intent", "screen", "clip"] }],
-                  },
-                }
-              : data,
-        },
-      ],
+      docs: [{ file, data }],
       blobs,
       scheduler: {
         executor: {
