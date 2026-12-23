@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { parseHttpsOrigin } from "./https-origin.ts";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8080;
@@ -35,11 +36,6 @@ function parseHost(value: string | undefined): string | undefined {
     return undefined;
   // Exclude shorthand IPv4 names that URLs would resolve differently from the bind address.
   return URL.parse(`http://${value}`)?.hostname === value.toLowerCase() ? value : undefined;
-}
-
-function parseOrigin(value: string | undefined): string | undefined {
-  if (!value || !/^https:\/\/[^/?#@\s\\]+\/?$/i.test(value)) return undefined;
-  return URL.parse(value)?.origin;
 }
 
 export function parseRelayArgs(argv: readonly string[]): RelayParsed {
@@ -104,7 +100,7 @@ export function parseRelayArgs(argv: readonly string[]): RelayParsed {
         readyJson = true;
         break;
       case "--public-origin":
-        publicOrigin = parseOrigin(value());
+        publicOrigin = parseHttpsOrigin(value());
         if (!publicOrigin) return invalid("--public-origin needs an HTTPS origin");
         break;
       default:

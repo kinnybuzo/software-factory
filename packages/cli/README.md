@@ -363,7 +363,10 @@ bun packages/cli/src/bin.ts up --demo      # in-memory store with five sample ve
 | `--port <n>` | `7347` | `0` picks a free port. A port in use exits 1 |
 | `--state-dir <dir>` | `.factory-local/` next to the nearest `.factory/` | Created `0700`, with a `.gitignore` of `*`. A second `up` on the same store exits 1 |
 | `--web-dir <dir>` | The installed web app (`share/factory/web/` beside the binary), else `apps/web/dist` in this checkout | Without a built web app the API still runs |
+| `--web-origin <url>` | unset | HTTPS origin used in browser-facing links when the web app is behind a reverse proxy |
 | `--demo` | off | In-memory store, seeded; the last run finishes live |
+
+The reverse proxy must preserve the listener’s native authentication and translate trusted Host and Origin headers to the listener’s expected values. `--web-origin` does not configure the proxy or change the listening address.
 
 Details (routes, SSE resume, Host/Origin checks, static serving): [packages/server/README.md](../server/README.md).
 

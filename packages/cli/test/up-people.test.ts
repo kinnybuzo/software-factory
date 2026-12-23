@@ -189,6 +189,29 @@ it("uses a shared custom slash command for help, account linking and the link fo
   expect((await redeem(people, code)).status).toBe(200);
 });
 
+it("advertises the external origin while checking link forms against the listener origin", async () => {
+  const { opts, t } = await fixture();
+  const listenerOrigin = "https://listener.example.test";
+  opts.linkAuthOrigin = listenerOrigin;
+  const people = await wirePeople(opts);
+  const answer = await people.slack?.handle(slashCommand(PRIYA, "link"), t.clock.now);
+  const text = String(answer?.ack && answer.payload?.text);
+  expect(text).toContain(`${origin}/link`);
+  const code = text.match(/\*([A-Z0-9]{5}-[A-Z0-9]{5})\*/)?.[1];
+  if (!code || !people.link) throw Error("missing link code or route");
+  const post = (requestOrigin: string) =>
+    people.link?.(
+      new Request(`${listenerOrigin}/link`, {
+        method: "POST",
+        headers: { origin: requestOrigin },
+        body: new URLSearchParams({ code }),
+      }),
+      { actor: author, proof: tailnet },
+    );
+  expect((await post(origin))?.status).toBe(403);
+  expect((await post(listenerOrigin))?.status).toBe(200);
+});
+
 it("persists single-use Slack codes and failed redemptions, and records a self-binding", async () => {
   const { opts, t, directory } = await fixture();
   const p = await wirePeople(opts);

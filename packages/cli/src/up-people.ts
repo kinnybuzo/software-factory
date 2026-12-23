@@ -43,6 +43,8 @@ export type PeopleOptions = {
   stateDir: string;
   owner: Principal;
   webBaseUrl: string;
+  /** Listener origin used to check Slack account-link form submissions. */
+  linkAuthOrigin?: string;
   source: ReadModelSource & { sync?: () => Promise<number> };
   policies?: PolicyBook;
   directory: () => DirectoryView | Promise<DirectoryView>;
@@ -125,7 +127,7 @@ export async function wirePeople(options: PeopleOptions) {
       join(stateDir, "slack-links.json"),
       config.writeLink,
       now,
-      new URL(options.webBaseUrl).origin,
+      new URL(options.linkAuthOrigin ?? options.webBaseUrl).origin,
       options.directory,
       command,
     );

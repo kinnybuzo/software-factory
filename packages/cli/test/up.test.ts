@@ -112,6 +112,24 @@ describe("factory up: installed web app", () => {
 });
 
 describe("factory up: arguments", () => {
+  it("accepts only a browser-facing HTTPS origin", () => {
+    expect(parseUpArgs(["--web-origin=https://factory.example.test:8443/"])).toMatchObject({
+      ok: true,
+      args: { webOrigin: "https://factory.example.test:8443" },
+    });
+    for (const value of [
+      "http://factory.example.test",
+      "https://user@factory.example.test",
+      "https://factory.example.test/path",
+      "https://factory.example.test?x=1",
+      "https://factory.example.test#x",
+      "https://factory.example.test/..",
+      "https://factory.example.test\\evil",
+      "",
+    ]) {
+      expect(parseUpArgs(["--web-origin", value])).toMatchObject({ ok: false });
+    }
+  });
   it("parses flags", () => {
     expect(parseUpArgs([])).toEqual({
       ok: true,
